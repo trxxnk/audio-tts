@@ -1,0 +1,22 @@
+FROM python:3.11-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY packages/tts_common /opt/tts_common
+RUN pip install --no-cache-dir /opt/tts_common
+
+COPY servers/f5-tts-server/requirements.txt servers/f5-tts-server/requirements.cpu.txt /app/
+RUN pip install --no-cache-dir -r /app/requirements.cpu.txt
+
+COPY servers/f5-tts-server/app /app/app
+
+ENV HOST=0.0.0.0 \
+    F5_TTS_PORT=9511 \
+    F5_TTS_DEVICE=cpu \
+    RUNTIME=cpu \
+    AUDIO_TTS_MODELS_ROOT=/models
+EXPOSE 9511
+LABEL org.audio-tts.runtime=cpu
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9511"]

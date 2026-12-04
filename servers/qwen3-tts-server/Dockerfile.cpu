@@ -1,0 +1,24 @@
+FROM python:3.11-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY packages/tts_common /opt/tts_common
+RUN pip install --no-cache-dir /opt/tts_common
+
+COPY servers/qwen3-tts-server/requirements.txt servers/qwen3-tts-server/requirements.cpu.txt /app/
+RUN pip install --no-cache-dir -r /app/requirements.cpu.txt
+
+COPY servers/qwen3-tts-server/app /app/app
+
+ENV HOST=0.0.0.0 \
+    QWEN_TTS_PORT=9510 \
+    QWEN_TTS_DEVICE=cpu \
+    QWEN_TTS_DTYPE=float32 \
+    QWEN_TTS_ATTN=sdpa \
+    RUNTIME=cpu \
+    AUDIO_TTS_MODELS_ROOT=/models
+EXPOSE 9510
+LABEL org.audio-tts.runtime=cpu
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "9510"]

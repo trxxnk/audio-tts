@@ -1,0 +1,7 @@
+# Default = CPU. For CUDA use docker-compose.cuda.yml
+#
+#   docker compose -f compose/docker-compose.yml --env-file .env up --build
+#   docker compose -f compose/docker-compose.cuda.yml --env-file .env up --build
+
+include:
+  - path: docker-compose.cpu.yml

@@ -1,0 +1,70 @@
+# CPU stack (no NVIDIA runtime)
+#   docker compose -f compose/docker-compose.cpu.yml --env-file .env up --build
+
+name: audio-tts-cpu
+
+services:
+  qwen3-tts-server:
+    image: audio-tts/qwen3-tts-server:cpu
+    build:
+      context: ..
+      dockerfile: servers/qwen3-tts-server/Dockerfile.cpu
+    restart: unless-stopped
+    ports: ["9510:9510"]
+    environment:
+      AUDIO_TTS_MODELS_ROOT: /models
+      QWEN_TTS_DEVICE: cpu
+      QWEN_TTS_DTYPE: float32
+      QWEN_TTS_ATTN: sdpa
+      QWEN_TTS_LANGUAGE: ${QWEN_TTS_LANGUAGE:-Russian}
+      QWEN_TTS_PRELOAD: ${QWEN_TTS_PRELOAD:-true}
+      QWEN_TTS_KEEP_BOTH: ${QWEN_TTS_KEEP_BOTH:-false}
+      RUNTIME: cpu
+    volumes:
+      - ../models/qwen3:/models/qwen3
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9510/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 900s
+
+  f5-tts-server:
+    image: audio-tts/f5-tts-server:cpu
+    build:
+      context: ..
+      dockerfile: servers/f5-tts-server/Dockerfile.cpu
+    restart: unless-stopped
+    ports: ["9511:9511"]
+    environment:
+      AUDIO_TTS_MODELS_ROOT: /models
+      F5_TTS_DEVICE: cpu
+      F5_TTS_MODEL: ${F5_TTS_MODEL:-F5TTS_v1_Base}
+      F5_TTS_NFE_STEP: ${F5_TTS_NFE_STEP:-32}
+      F5_TTS_PRELOAD: ${F5_TTS_PRELOAD:-true}
+      RUNTIME: cpu
+    volumes:
+      - ../models/f5:/models/f5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9511/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 900s
+
+  tts-gateway:
+    image: audio-tts/tts-gateway:cpu
+    build:
+      context: ..
+      dockerfile: gateway/tts-gateway/Dockerfile
+    restart: unless-stopped
+    ports: ["9500:9500"]
+    environment:
+      QWEN_TTS_URL: http://qwen3-tts-server:9510
+      F5_TTS_URL: http://f5-tts-server:9511
+      STRICT: ${STRICT:-true}
+      HTTP_TIMEOUT: ${HTTP_TIMEOUT:-900}
+      RUNTIME: cpu
+    depends_on:
+      - qwen3-tts-server
+      - f5-tts-server
