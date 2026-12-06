@@ -2,6 +2,7 @@
 
 Контекст для AI-агентов. Monorepo локального **TTS**-стека по тому же паттерну, что STT в [`../audio-stt`](../audio-stt).
 
+Перед работой / при смене устройства читай [`docs/CONTINUITY.md`](docs/CONTINUITY.md). План: [`docs/ROADMAP.md`](docs/ROADMAP.md).  
 Контракт: [`docs/TTS_CONTRACT_v0.1.md`](docs/TTS_CONTRACT_v0.1.md).  
 CPU/CUDA: [`docs/RUNTIME.md`](docs/RUNTIME.md).  
 Обзор: [`README.md`](README.md).
