@@ -14,7 +14,8 @@ services:
     environment:
       AUDIO_TTS_MODELS_ROOT: /models
       QWEN_TTS_DEVICE: cpu
-      QWEN_TTS_DTYPE: float32
+      # float16 roughly halves RSS vs float32 — needed under Docker Desktop ≤8–12GiB.
+      QWEN_TTS_DTYPE: ${QWEN_TTS_DTYPE:-float16}
       QWEN_TTS_ATTN: sdpa
       QWEN_TTS_LANGUAGE: ${QWEN_TTS_LANGUAGE:-Russian}
       QWEN_TTS_PRELOAD: ${QWEN_TTS_PRELOAD:-true}
