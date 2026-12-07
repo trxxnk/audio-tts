@@ -1,5 +1,13 @@
 FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
 
+# Corporate SSL interception: hub passes CORPORATE_CA_B64 as a build arg.
+ARG CORPORATE_CA_B64=""
+COPY docker/corporate-ca.sh /opt/corporate-ca.sh
+RUN sh /opt/corporate-ca.sh
+ENV PIP_CERT=/etc/ssl/certs/ca-certificates.crt \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3.11 python3.11-venv python3-pip ffmpeg libsndfile1 \

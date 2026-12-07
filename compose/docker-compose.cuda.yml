@@ -9,6 +9,8 @@ services:
     build:
       context: ..
       dockerfile: servers/qwen3-tts-server/Dockerfile.cuda
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
     restart: unless-stopped
     gpus: all
     ports: ["9510:9510"]
@@ -36,6 +38,8 @@ services:
     build:
       context: ..
       dockerfile: servers/f5-tts-server/Dockerfile.cuda
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
     restart: unless-stopped
     gpus: all
     ports: ["9511:9511"]
@@ -61,6 +65,8 @@ services:
     build:
       context: ..
       dockerfile: gateway/tts-gateway/Dockerfile
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
     restart: unless-stopped
     ports: ["9500:9500"]
     environment:
