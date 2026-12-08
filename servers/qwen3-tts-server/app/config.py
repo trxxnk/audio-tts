@@ -4,6 +4,7 @@ import os
 
 from dotenv import load_dotenv
 
+from tts_common.lifecycle import QWEN_MODEL_ID
 from tts_common.paths import ensure_dir, models_dir, repo_root
 
 load_dotenv(repo_root() / ".env")
@@ -15,7 +16,7 @@ def env(name: str, default: str = "") -> str:
 
 HOST = env("HOST", "0.0.0.0")
 PORT = int(env("QWEN_TTS_PORT", "9510") or "9510")
-MODEL_ID = "qwen3-tts"
+MODEL_ID = QWEN_MODEL_ID
 CUSTOM_REPO = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 CLONE_REPO = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 

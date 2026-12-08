@@ -1,4 +1,4 @@
-# CPU stack (no NVIDIA runtime)
+# All-CPU shortcut (no NVIDIA runtime). Canonical project: docker-compose.yml
 #   docker compose -f compose/docker-compose.cpu.yml --env-file .env up --build
 
 name: audio-tts-cpu

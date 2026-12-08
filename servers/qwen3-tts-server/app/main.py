@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,11 +11,24 @@ from fastapi.responses import JSONResponse, Response
 from app import config
 from app.engine import engine
 from tts_common.errors import api_error
+from tts_common.lifecycle import (
+    QWEN_CLONE_ID,
+    QWEN_CUSTOM_ID,
+    ModelNotLoaded,
+    aggregate_status,
+    cuda_reserved_mb,
+    unload_many,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("qwen3-tts")
 
 app = FastAPI(title="qwen3-tts-server", version="0.1.0")
+
+_SLOTS = {
+    QWEN_CUSTOM_ID: engine.custom_slot,
+    QWEN_CLONE_ID: engine.clone_slot,
+}
 
 
 @app.exception_handler(RequestValidationError)
@@ -26,7 +40,32 @@ async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResp
 def _startup() -> None:
     engine.prepare()
     if config.PRELOAD:
-        engine.load_custom()
+        engine.preload()
+
+
+def _result(result: tuple[int, dict[str, Any]]) -> JSONResponse:
+    code, body = result
+    return JSONResponse(status_code=code, content=body)
+
+
+def _unknown(model_id: str) -> JSONResponse:
+    return api_error(404, f"Model not found: {model_id}", code="model_not_found", param="model")
+
+
+def _catalog_entry() -> dict[str, Any]:
+    custom = engine.custom_slot.status()
+    clone = engine.clone_slot.status()
+    return {
+        "id": config.MODEL_ID,
+        "object": "model",
+        "owned_by": "qwen3-tts-server",
+        "name": "Qwen3 TTS",
+        "status": aggregate_status([custom, clone]),
+        "components": [
+            {"id": QWEN_CUSTOM_ID, "status": custom},
+            {"id": QWEN_CLONE_ID, "status": clone},
+        ],
+    }
 
 
 @app.get("/health")
@@ -42,9 +81,37 @@ def health() -> dict[str, Any]:
         "dtype": engine.dtype_name,
         "custom_model": engine.custom_source,
         "clone_model": engine.clone_source,
-        "custom_loaded": engine._custom is not None,
-        "clone_loaded": engine._clone is not None,
+        "custom_loaded": engine.custom_slot.holding_weights(),
+        "clone_loaded": engine.clone_slot.holding_weights(),
+        "vram_mb": cuda_reserved_mb(),
     }
+
+
+@app.get("/v1/models")
+def list_models() -> dict[str, Any]:
+    return {"object": "list", "data": [_catalog_entry()]}
+
+
+@app.post("/v1/models/{model_id:path}/load")
+def load_model(model_id: str) -> JSONResponse:
+    mid = unquote(model_id or "").strip()
+    if mid == config.MODEL_ID:
+        return _result(engine.custom_slot.request_load(model_id=config.MODEL_ID))
+    slot = _SLOTS.get(mid)
+    if slot is None:
+        return _unknown(mid)
+    return _result(slot.request_load())
+
+
+@app.post("/v1/models/{model_id:path}/unload")
+def unload_model(model_id: str) -> JSONResponse:
+    mid = unquote(model_id or "").strip()
+    if mid == config.MODEL_ID:
+        return _result(unload_many([engine.custom_slot, engine.clone_slot], config.MODEL_ID))
+    slot = _SLOTS.get(mid)
+    if slot is None:
+        return _unknown(mid)
+    return _result(slot.request_unload())
 
 
 @app.post("/v1/audio/speech")
@@ -71,6 +138,8 @@ async def speech(request: Request) -> Response:
             response_format=body.get("response_format") or "wav",
             references=body.get("input_references"),
         )
+    except ModelNotLoaded as exc:
+        return api_error(409, str(exc), code="model_not_loaded", param="model")
     except FileNotFoundError as exc:
         return api_error(400, str(exc), code="invalid_parameter")
     except ValueError as exc:

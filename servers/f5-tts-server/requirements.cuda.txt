@@ -1,4 +1,6 @@
---extra-index-url https://download.pytorch.org/whl/cu124
-torch
-torchaudio
+# Same torch build as the working Qwen image. An unpinned cu124 index
+# resolved to cu132, whose dynamo polyfill cannot import the model stack.
+--extra-index-url https://download.pytorch.org/whl/cu134
+torch==2.15.0+cu134
+torchaudio==2.11.1+cu134
 -r requirements.txt

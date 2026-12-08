@@ -1,7 +1,166 @@
-# Default = CPU. For CUDA use docker-compose.cuda.yml
+# Canonical audio-tts project. CPU and GPU are different images and containers.
+# A bare `up` starts only tts-gateway (no profile). Name a model service to start it:
 #
-#   docker compose -f compose/docker-compose.yml --env-file .env up --build
-#   docker compose -f compose/docker-compose.cuda.yml --env-file .env up --build
+#   docker compose -f compose/docker-compose.yml --env-file .env up -d tts-gateway qwen3-tts-cuda f5-tts-cuda
+#   docker compose -f compose/docker-compose.yml --env-file .env up -d tts-gateway qwen3-tts-cpu f5-tts-cpu
+#
+# One of each pair owns the port. The gateway reaches them by network alias.
+# Shortcuts for an all-CPU or all-GPU stack: docker-compose.cpu.yml / docker-compose.cuda.yml
 
-include:
-  - path: docker-compose.cpu.yml
+name: audio-tts
+
+services:
+  qwen3-tts-cuda:
+    profiles: ["gpu"]
+    image: audio-tts/qwen3-tts-server:cuda
+    build:
+      context: ..
+      dockerfile: servers/qwen3-tts-server/Dockerfile.cuda
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
+    restart: unless-stopped
+    gpus: all
+    ports: ["9510:9510"]
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      AUDIO_TTS_MODELS_ROOT: /models
+      QWEN_TTS_DEVICE: cuda:0
+      QWEN_TTS_DTYPE: ${QWEN_TTS_DTYPE:-bfloat16}
+      QWEN_TTS_ATTN: sdpa
+      QWEN_TTS_LANGUAGE: ${QWEN_TTS_LANGUAGE:-Russian}
+      QWEN_TTS_PRELOAD: "false"
+      QWEN_TTS_KEEP_BOTH: ${QWEN_TTS_KEEP_BOTH:-false}
+      RUNTIME: cuda
+    volumes:
+      - ../models/qwen3:/models/qwen3
+    networks:
+      default:
+        aliases:
+          - qwen3-tts-server
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9510/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  qwen3-tts-cpu:
+    profiles: ["cpu"]
+    image: audio-tts/qwen3-tts-server:cpu
+    build:
+      context: ..
+      dockerfile: servers/qwen3-tts-server/Dockerfile.cpu
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
+    restart: unless-stopped
+    ports: ["9510:9510"]
+    environment:
+      AUDIO_TTS_MODELS_ROOT: /models
+      QWEN_TTS_DEVICE: cpu
+      QWEN_TTS_DTYPE: ${QWEN_TTS_DTYPE:-float16}
+      QWEN_TTS_ATTN: sdpa
+      QWEN_TTS_LANGUAGE: ${QWEN_TTS_LANGUAGE:-Russian}
+      QWEN_TTS_PRELOAD: "false"
+      QWEN_TTS_KEEP_BOTH: ${QWEN_TTS_KEEP_BOTH:-false}
+      RUNTIME: cpu
+    volumes:
+      - ../models/qwen3:/models/qwen3
+    networks:
+      default:
+        aliases:
+          - qwen3-tts-server
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9510/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  f5-tts-cuda:
+    profiles: ["gpu"]
+    image: audio-tts/f5-tts-server:cuda
+    build:
+      context: ..
+      dockerfile: servers/f5-tts-server/Dockerfile.cuda
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
+    restart: unless-stopped
+    gpus: all
+    ports: ["9511:9511"]
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      AUDIO_TTS_MODELS_ROOT: /models
+      F5_TTS_DEVICE: cuda
+      F5_TTS_MODEL: ${F5_TTS_MODEL:-F5TTS_v1_Base}
+      F5_TTS_CKPT: /opt/f5/F5TTS_v1_Base_accent_tune/model_last_inference.safetensors
+      F5_TTS_VOCAB: /opt/f5/vocab.txt
+      F5_TTS_NFE_STEP: ${F5_TTS_NFE_STEP:-32}
+      F5_TTS_PRELOAD: "false"
+      RUNTIME: cuda
+    volumes:
+      - ../models/f5:/models/f5
+      - type: bind
+        source: D:\download-models\F5-TTS_RUSSIAN
+        target: /opt/f5
+        read_only: true
+    networks:
+      default:
+        aliases:
+          - f5-tts-server
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9511/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  f5-tts-cpu:
+    profiles: ["cpu"]
+    image: audio-tts/f5-tts-server:cpu
+    build:
+      context: ..
+      dockerfile: servers/f5-tts-server/Dockerfile.cpu
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
+    restart: unless-stopped
+    ports: ["9511:9511"]
+    environment:
+      AUDIO_TTS_MODELS_ROOT: /models
+      F5_TTS_DEVICE: cpu
+      F5_TTS_MODEL: ${F5_TTS_MODEL:-F5TTS_v1_Base}
+      F5_TTS_NFE_STEP: ${F5_TTS_NFE_STEP:-32}
+      F5_TTS_PRELOAD: "false"
+      RUNTIME: cpu
+    volumes:
+      - ../models/f5:/models/f5
+    networks:
+      default:
+        aliases:
+          - f5-tts-server
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9511/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
+  tts-gateway:
+    image: audio-tts/tts-gateway:cpu
+    build:
+      context: ..
+      dockerfile: gateway/tts-gateway/Dockerfile
+      args:
+        CORPORATE_CA_B64: ${CORPORATE_CA_B64:-}
+    restart: unless-stopped
+    ports: ["9500:9500"]
+    environment:
+      QWEN_TTS_URL: http://qwen3-tts-server:9510
+      F5_TTS_URL: http://f5-tts-server:9511
+      STRICT: ${STRICT:-true}
+      HTTP_TIMEOUT: ${HTTP_TIMEOUT:-900}
+      RUNTIME: cpu
+    # Docker DNS answers "no such container" in about 4s. The catalog waits
+    # for every upstream, so a stopped F5 made Qwen look unavailable too.
+    dns_opt:
+      - timeout:1
+      - attempts:1

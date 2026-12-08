@@ -15,7 +15,7 @@ audio-tts/
   models/                      # веса, автоскачивание при первом старте
     qwen3/
     f5/
-  compose/docker-compose.{cpu,cuda}.yml
+  compose/docker-compose.yml          # канонический проект; cpu/cuda — ярлыки
 ```
 
 ## Модели gateway
@@ -42,6 +42,7 @@ audio-tts/
 См. [`docs/RUNTIME.md`](docs/RUNTIME.md).
 
 ```bash
+docker compose -f compose/docker-compose.yml --env-file .env up -d tts-gateway qwen3-tts-cuda f5-tts-cuda
 docker compose -f compose/docker-compose.cpu.yml --env-file .env up --build
 docker compose -f compose/docker-compose.cuda.yml --env-file .env up --build
 ```
@@ -89,6 +90,7 @@ pip install -r gateway\tts-gateway\demo\requirements.txt
 ```
 
 http://127.0.0.1:9520 — текст, голос, язык, instructions, speed, референс для клона / F5.
+В Docker та же страница на шлюзе: http://127.0.0.1:9500/ui (`TTS_UI=0` выключает).
 
 ## Порты
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import unquote
 
+from tts_common.lifecycle import F5_MODEL_ID, QWEN_CLONE_ID, QWEN_CUSTOM_ID, QWEN_MODEL_ID
+
 # Preset ids match Qwen3-TTS-12Hz-1.7B-CustomVoice spk_id keys.
 QWEN_VOICES = [
     "vivian",
@@ -30,12 +32,12 @@ QWEN_LANGUAGES = [
     "Italian",
 ]
 
-_HIDDEN = ("backend",)
+_HIDDEN = ("backend", "lifecycle")
 
 
 MODELS: list[dict[str, Any]] = [
     {
-        "id": "qwen3-tts",
+        "id": QWEN_MODEL_ID,
         "object": "model",
         "owned_by": "qwen3-tts-server",
         "name": "Qwen3 TTS",
@@ -45,6 +47,10 @@ MODELS: list[dict[str, Any]] = [
             "voice and instructions are not combined with that clip."
         ),
         "backend": "qwen",
+        "lifecycle": {
+            "default_component": QWEN_CUSTOM_ID,
+            "components": [QWEN_CUSTOM_ID, QWEN_CLONE_ID],
+        },
         "input_modalities": [
             {"type": "text"},
             {
@@ -76,7 +82,7 @@ MODELS: list[dict[str, Any]] = [
         ],
     },
     {
-        "id": "f5-tts",
+        "id": F5_MODEL_ID,
         "object": "model",
         "owned_by": "f5-tts-server",
         "name": "F5-TTS",

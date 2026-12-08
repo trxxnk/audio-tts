@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from app import config
 from app.engine import engine
 from tts_common.errors import api_error
+from tts_common.lifecycle import F5_MODEL_ID, ModelNotLoaded, cuda_reserved_mb
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("f5-tts")
@@ -26,7 +28,24 @@ async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResp
 def _startup() -> None:
     engine.prepare()
     if config.PRELOAD:
-        engine.load()
+        engine.preload()
+
+
+def _result(result: tuple[int, dict[str, Any]]) -> JSONResponse:
+    code, body = result
+    return JSONResponse(status_code=code, content=body)
+
+
+def _entry() -> dict[str, Any]:
+    status = engine.slot.status()
+    return {
+        "id": config.MODEL_ID,
+        "object": "model",
+        "owned_by": "f5-tts-server",
+        "name": "F5-TTS",
+        "status": status,
+        "components": [{"id": F5_MODEL_ID, "status": dict(status)}],
+    }
 
 
 @app.get("/health")
@@ -41,8 +60,30 @@ def health() -> dict[str, Any]:
         "device": engine.device,
         "checkpoint": engine.checkpoint or config.MODEL_NAME,
         "vocab": engine.vocab or "package-default",
-        "loaded": engine._model is not None,
+        "loaded": engine.slot.holding_weights(),
+        "vram_mb": cuda_reserved_mb(),
     }
+
+
+@app.get("/v1/models")
+def list_models() -> dict[str, Any]:
+    return {"object": "list", "data": [_entry()]}
+
+
+@app.post("/v1/models/{model_id:path}/load")
+def load_model(model_id: str) -> JSONResponse:
+    mid = unquote(model_id or "").strip()
+    if mid != config.MODEL_ID:
+        return api_error(404, f"Model not found: {mid}", code="model_not_found", param="model")
+    return _result(engine.slot.request_load(model_id=config.MODEL_ID))
+
+
+@app.post("/v1/models/{model_id:path}/unload")
+def unload_model(model_id: str) -> JSONResponse:
+    mid = unquote(model_id or "").strip()
+    if mid != config.MODEL_ID:
+        return api_error(404, f"Model not found: {mid}", code="model_not_found", param="model")
+    return _result(engine.slot.request_unload(model_id=config.MODEL_ID))
 
 
 @app.post("/v1/audio/speech")
@@ -66,6 +107,8 @@ async def speech(request: Request) -> Response:
             response_format=body.get("response_format") or "wav",
             references=body.get("input_references"),
         )
+    except ModelNotLoaded as exc:
+        return api_error(409, str(exc), code="model_not_loaded", param="model")
     except FileNotFoundError as exc:
         return api_error(400, str(exc), code="invalid_parameter")
     except ValueError as exc:

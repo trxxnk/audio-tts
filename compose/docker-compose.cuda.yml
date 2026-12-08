@@ -1,4 +1,5 @@
-# CUDA stack (needs NVIDIA Container Toolkit / Docker Desktop GPU)
+# All-GPU shortcut (needs NVIDIA Container Toolkit / Docker Desktop GPU).
+# Canonical project: docker-compose.yml
 #   docker compose -f compose/docker-compose.cuda.yml --env-file .env up --build
 
 name: audio-tts-cuda

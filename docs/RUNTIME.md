@@ -5,21 +5,24 @@ Model servers ship **two images**:
 | Image tag | Base | Назначение |
 |-----------|------|------------|
 | `audio-tts/<svc>:cpu` | `python:3.11-slim` | CPU wheels torch |
-| `audio-tts/<svc>:cuda` | `nvidia/cuda:12.4.1-cudnn-runtime` | torch cu124 + NVIDIA runtime |
+| `audio-tts/<svc>:cuda` | `nvidia/cuda:12.4.1-cudnn-runtime` | CUDA wheels torch + NVIDIA runtime |
 
 `tts-gateway` всегда CPU: он только проверяет запрос и проксирует байты.
+Qwen CUDA ставит Python 3.11 из deadsnakes и `torch==2.15.0+cu134`. Системный пакет Ubuntu — это 3.11.0rc1 без `sys.get_int_max_str_digits`, и на нём `import qwen_tts` падает.
 
 ## Docker Compose
 
 ```bash
-# CPU
-docker compose -f compose/docker-compose.cpu.yml --env-file .env up --build
+# Канонический проект audio-tts: один CPU- или GPU-контейнер на порт, шлюз без профиля.
+docker compose -f compose/docker-compose.yml --env-file .env up -d tts-gateway qwen3-tts-cuda f5-tts-cuda
+docker compose -f compose/docker-compose.yml --env-file .env up -d tts-gateway qwen3-tts-cpu f5-tts-cpu
 
-# CUDA (NVIDIA Container Toolkit)
+# Ярлыки «всё CPU» / «всё GPU» (старые имена сервисов)
+docker compose -f compose/docker-compose.cpu.yml --env-file .env up --build
 docker compose -f compose/docker-compose.cuda.yml --env-file .env up --build
 ```
 
-`compose/docker-compose.yml` подключает CPU-файл.
+`load` / `unload` только двигают веса внутри уже запущенного контейнера. Устройство — это какой контейнер поднят (`QWEN_TTS_DEVICE` / `F5_TTS_DEVICE`), не поле запроса. В каноническом файле `PRELOAD=false`.
 
 Веса смонтированы в `/models/qwen3` и `/models/f5`. Пустой каталог при первом старте докачивает модель с Hugging Face. Хостовые пути из `.env` (`D:/download-models/...`) в контейнер не передаются: compose задаёт устройство и `AUDIO_TTS_MODELS_ROOT` сам.
 

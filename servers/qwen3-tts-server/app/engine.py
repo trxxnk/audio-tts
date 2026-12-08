@@ -9,18 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from tts_common.audio import encode_speech
+from tts_common.lifecycle import QWEN_CLONE_ID, QWEN_CUSTOM_ID, WeightSlot
 from tts_common.paths import models_dir
 from tts_common.refs import materialize_reference
 
 from app import config
 
 log = logging.getLogger("qwen3-tts")
-
-
-def _cuda_available() -> bool:
-    import torch
-
-    return bool(torch.cuda.is_available())
 
 
 def _dtype(name: str):
@@ -38,19 +33,16 @@ def _dtype(name: str):
 
 
 def resolve_device() -> str:
+    """Trust the container env. Probing torch here would create a CUDA context."""
     explicit = os.getenv("QWEN_TTS_DEVICE", "").strip()
     runtime = os.getenv("RUNTIME", "").strip().lower()
     if explicit:
-        if explicit.startswith("cuda") and not _cuda_available():
-            raise RuntimeError(f"QWEN_TTS_DEVICE={explicit} but CUDA is not available")
         return explicit
     if runtime == "cpu":
         return "cpu"
     if runtime == "cuda":
-        if not _cuda_available():
-            raise RuntimeError("RUNTIME=cuda but CUDA is not available")
         return "cuda:0"
-    return "cuda:0" if _cuda_available() else "cpu"
+    return "cpu"
 
 
 def resolve_dtype_name(device: str) -> str:
@@ -84,13 +76,13 @@ def _local_or_repo(env_name: str, folder: str, repo_id: str) -> str:
 class QwenEngine:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._custom: Any = None
-        self._clone: Any = None
         self.device = ""
         self.dtype_name = ""
         self.attn = "sdpa"
         self.custom_source = ""
         self.clone_source = ""
+        self.custom_slot = WeightSlot(QWEN_CUSTOM_ID, "", self._lock, self._load_custom_weights)
+        self.clone_slot = WeightSlot(QWEN_CLONE_ID, "", self._lock, self._load_clone_weights)
 
     def prepare(self) -> None:
         self.device = resolve_device()
@@ -98,34 +90,22 @@ class QwenEngine:
         self.attn = os.getenv("QWEN_TTS_ATTN", "sdpa").strip() or "sdpa"
         self.custom_source = _local_or_repo("QWEN_TTS_MODEL", "custom", config.CUSTOM_REPO)
         self.clone_source = _local_or_repo("QWEN_TTS_CLONE_MODEL", "base", config.CLONE_REPO)
+        self.custom_slot.set_device(self.device)
+        self.clone_slot.set_device(self.device)
 
-    def load_custom(self) -> Any:
-        self.prepare()
-        with self._lock:
-            if self._custom is not None:
-                return self._custom
-            if self._clone is not None and not config.KEEP_BOTH:
-                self._clone = None
-                self._empty_cache()
-            self._custom = self._from_pretrained(self.custom_source)
-            return self._custom
+    def preload(self) -> None:
+        """Startup only. Loads the default component (custom voice)."""
+        self.custom_slot.load_blocking(model_id=config.MODEL_ID)
 
-    def load_clone(self) -> Any:
-        self.prepare()
-        with self._lock:
-            if self._clone is not None:
-                return self._clone
-            if self._custom is not None and not config.KEEP_BOTH:
-                self._custom = None
-                self._empty_cache()
-            self._clone = self._from_pretrained(self.clone_source)
-            return self._clone
+    def _load_custom_weights(self) -> Any:
+        if not config.KEEP_BOTH and not self.clone_slot.idle_unloaded():
+            self.clone_slot.evict()
+        return self._from_pretrained(self.custom_source)
 
-    def _empty_cache(self) -> None:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+    def _load_clone_weights(self) -> Any:
+        if not config.KEEP_BOTH and not self.custom_slot.idle_unloaded():
+            self.custom_slot.evict()
+        return self._from_pretrained(self.clone_source)
 
     def _from_pretrained(self, source: str) -> Any:
         from qwen_tts import Qwen3TTSModel
@@ -164,17 +144,19 @@ class QwenEngine:
         if refs:
             if voice:
                 raise ValueError("voice cannot be combined with input_references")
+            self.clone_slot.raise_if_not_loaded()
             wav, sample_rate = self._clone(text, lang, refs[0])
         else:
             if not voice:
                 raise ValueError("voice is required when input_references is omitted")
+            self.custom_slot.raise_if_not_loaded()
             wav, sample_rate = self._custom_voice(text, voice, lang, instructions or "")
         payload, media, duration = encode_speech(wav, sample_rate, response_format or "wav", rate)
         return payload, media, sample_rate, duration
 
     def _custom_voice(self, text: str, voice: str, language: str, instructions: str):
-        model = self.load_custom()
         with self._lock:
+            model = self.custom_slot.require()
             wavs, sample_rate = model.generate_custom_voice(
                 text=text.strip(),
                 language=language,
@@ -188,9 +170,9 @@ class QwenEngine:
     def _clone(self, text: str, language: str, ref: dict):
         path, ref_text = materialize_reference(ref)
         try:
-            model = self.load_clone()
-            xvec_only = not ref_text
             with self._lock:
+                model = self.clone_slot.require()
+                xvec_only = not ref_text
                 wavs, sample_rate = model.generate_voice_clone(
                     text=text.strip(),
                     language=language,

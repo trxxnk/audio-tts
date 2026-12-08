@@ -1,4 +1,7 @@
---extra-index-url https://download.pytorch.org/whl/cu124
-torch
-torchaudio
+# cu132 wheels of torch 2.15 fail at `import qwen_tts`
+# (Duplicate dispatch rule for sys.intern). The native stack that loads
+# this model is torch 2.15.0+cu134. Pin that build; do not float to PyPI.
+--extra-index-url https://download.pytorch.org/whl/cu134
+torch==2.15.0+cu134
+torchaudio==2.11.1+cu134
 -r requirements.txt

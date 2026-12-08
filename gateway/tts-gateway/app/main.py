@@ -8,8 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import config
-from app.catalog import MODELS, get_model, public_model
-from app.proxy import forward_speech, probe
+from app.catalog import get_model
+from app.proxy import decorate_all, decorate_one, forward_speech, probe, proxy_lifecycle
 from app.validate import validate_speech
 from tts_common.errors import api_error
 
@@ -37,16 +37,35 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/v1/models")
-def list_models() -> dict[str, Any]:
-    return {"object": "list", "data": [public_model(model) for model in MODELS]}
+async def list_models() -> dict[str, Any]:
+    return {"object": "list", "data": await decorate_all()}
 
 
 @app.get("/v1/models/{model_id:path}")
-def get_one_model(model_id: str) -> Any:
-    model = get_model(unquote(model_id))
+async def get_one_model(model_id: str) -> Any:
+    mid = unquote(model_id or "").strip()
+    model = get_model(mid)
     if model is None:
-        return api_error(404, f"Model not found: {model_id}", code="model_not_found")
-    return public_model(model)
+        return api_error(404, f"Model not found: {mid}", code="model_not_found")
+    return await decorate_one(model)
+
+
+@app.post("/v1/models/{model_id:path}/load")
+async def load_model(model_id: str) -> Any:
+    return await _lifecycle(model_id, "load")
+
+
+@app.post("/v1/models/{model_id:path}/unload")
+async def unload_model(model_id: str) -> Any:
+    return await _lifecycle(model_id, "unload")
+
+
+async def _lifecycle(model_id: str, action: str) -> Any:
+    mid = unquote(model_id or "").strip()
+    model = get_model(mid)
+    if model is None:
+        return api_error(404, f"Model not found: {mid}", code="model_not_found", param="model")
+    return await proxy_lifecycle(model, action)
 
 
 @app.post("/v1/audio/speech")
@@ -74,6 +93,30 @@ async def speech(request: Request) -> Any:
         return JSONResponse(status_code=exc.status_code, content={"error": detail})
 
     return await forward_speech(model, payload)
+
+
+def _mount_ui() -> None:
+    """HF-style stand on the same port. Colleagues open /ui without the hub."""
+    import os
+
+    if os.getenv("TTS_UI", "1").lower() in ("0", "false", "no", "off"):
+        return
+    try:
+        import tempfile
+
+        import gradio as gr
+        from demo.app import demo
+    except ImportError:
+        return
+    gr.mount_gradio_app(
+        app,
+        demo,
+        path="/ui",
+        allowed_paths=[tempfile.gettempdir()],
+    )
+
+
+_mount_ui()
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packages" / "tts_common"))
@@ -14,12 +15,16 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import config  # noqa: E402
 from app.catalog import get_model  # noqa: E402
 from app.main import app  # noqa: E402
+from app.proxy import load_ids, unload_ids, with_runtime_status  # noqa: E402
 from app.validate import validate_speech  # noqa: E402
 from tts_common.audio import atempo_filter, encode_speech  # noqa: E402
 
 import numpy as np  # noqa: E402
 
 config.STRICT = True
+# Unit tests must not call the native servers already bound to 9510/9511.
+config.QWEN_URL = "http://127.0.0.1:59991"
+config.F5_URL = "http://127.0.0.1:59992"
 
 
 def _qwen() -> dict:
@@ -51,6 +56,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(ids, ["qwen3-tts", "f5-tts"])
         for item in response.json()["data"]:
             self.assertNotIn("backend", item)
+            self.assertNotIn("lifecycle", item)
 
     def test_unknown_model(self) -> None:
         client = TestClient(app)
@@ -152,6 +158,182 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(media, "audio/wav")
         self.assertTrue(payload.startswith(b"RIFF"))
         self.assertGreater(duration, 0.05)
+
+
+class _JsonResponse:
+    def __init__(self, status_code: int, payload: dict) -> None:
+        self.status_code = status_code
+        self._payload = payload
+        self.text = ""
+        self.content = b""
+        self.headers: dict[str, str] = {}
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class LifecycleGatewayTests(unittest.TestCase):
+    def test_composite_rules_and_device_from_upstream(self) -> None:
+        qwen = get_model("qwen3-tts")
+        f5 = get_model("f5-tts")
+        assert qwen is not None and f5 is not None
+        self.assertEqual(load_ids(qwen), ["qwen3-tts-custom"])
+        self.assertEqual(unload_ids(qwen), ["qwen3-tts-custom", "qwen3-tts-clone"])
+        self.assertEqual(load_ids(f5), ["f5-tts"])
+
+        view = with_runtime_status(
+            qwen,
+            [
+                {
+                    "id": "qwen3-tts",
+                    "status": {
+                        "value": "unloaded",
+                        "started_at": None,
+                        "ready_at": None,
+                        "error": None,
+                        "device": "cpu",
+                    },
+                    "components": [
+                        {
+                            "id": "qwen3-tts-custom",
+                            "status": {
+                                "value": "loaded",
+                                "started_at": None,
+                                "ready_at": 10.0,
+                                "error": None,
+                                "device": "cuda:0",
+                            },
+                        },
+                        {
+                            "id": "qwen3-tts-clone",
+                            "status": {
+                                "value": "unloaded",
+                                "started_at": None,
+                                "ready_at": None,
+                                "error": None,
+                                "device": "cuda:0",
+                            },
+                        },
+                    ],
+                }
+            ],
+            None,
+        )
+        self.assertEqual(view["status"]["value"], "loaded")
+        self.assertEqual(view["status"]["device"], "cuda:0")
+        self.assertEqual(view["status"]["ready_at"], 10.0)
+        self.assertNotIn("backend", view)
+        self.assertNotIn("lifecycle", view)
+        self.assertIn("description", view)
+        self.assertEqual([item["id"] for item in view["components"]], ["qwen3-tts-custom", "qwen3-tts-clone"])
+
+        down = with_runtime_status(qwen, None, "Backend unavailable")
+        self.assertEqual(down["status"]["value"], "error")
+        self.assertIsNone(down["status"]["device"])
+        self.assertEqual(len(down["components"]), 2)
+        self.assertIsNone(down["components"][0]["status"]["device"])
+
+        f5_view = with_runtime_status(
+            f5,
+            [
+                {
+                    "id": "f5-tts",
+                    "status": {
+                        "value": "unloaded",
+                        "started_at": None,
+                        "ready_at": None,
+                        "error": None,
+                        "device": "cuda",
+                    },
+                }
+            ],
+            None,
+        )
+        self.assertEqual(f5_view["status"]["value"], "unloaded")
+        self.assertEqual(f5_view["status"]["device"], "cuda")
+        self.assertEqual(f5_view["owned_by"], "f5-tts-server")
+
+    def test_upstream_down_catalog_device_is_null(self) -> None:
+        client = TestClient(app)
+        response = client.get("/v1/models")
+        self.assertEqual(response.status_code, 200)
+        by_id = {item["id"]: item for item in response.json()["data"]}
+        self.assertEqual(set(by_id), {"qwen3-tts", "f5-tts"})
+        for item in by_id.values():
+            self.assertEqual(item["status"]["value"], "error")
+            self.assertIsNone(item["status"]["device"])
+            self.assertTrue(item["status"]["error"])
+            self.assertNotIn("lifecycle", item)
+        self.assertEqual(
+            [item["id"] for item in by_id["qwen3-tts"]["components"]],
+            ["qwen3-tts-custom", "qwen3-tts-clone"],
+        )
+        one = client.get("/v1/models/f5-tts")
+        self.assertEqual(one.status_code, 200)
+        self.assertEqual(one.json()["status"]["value"], "error")
+        self.assertIsNone(one.json()["status"]["device"])
+        self.assertIn("description", one.json())
+
+    def test_unknown_model_lifecycle_is_404(self) -> None:
+        client = TestClient(app)
+        for path in ("/v1/models/nope/load", "/v1/models/foo/bar/unload"):
+            response = client.post(path)
+            self.assertEqual(response.status_code, 404, path)
+            self.assertEqual(response.json()["error"]["code"], "model_not_found")
+
+    def test_proxy_load_and_unload(self) -> None:
+        calls: list[tuple] = []
+
+        class Client:
+            def __init__(self, *_args, **_kwargs) -> None:
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def post(self, url, **kwargs):
+                calls.append((url, "json" in kwargs))
+                if url.endswith("/qwen3-tts-custom/load"):
+                    return _JsonResponse(
+                        202,
+                        {"model": "qwen3-tts-custom", "state": "loading", "started_at": 1.5},
+                    )
+                if url.endswith("/qwen3-tts-custom/unload"):
+                    return _JsonResponse(202, {"model": "qwen3-tts-custom", "state": "unloading"})
+                if url.endswith("/qwen3-tts-clone/unload"):
+                    return _JsonResponse(200, {"model": "qwen3-tts-clone", "state": "unloaded"})
+                if url.endswith("/f5-tts/load"):
+                    return _JsonResponse(200, {"model": "f5-tts", "state": "loaded"})
+                if url.endswith("/f5-tts/unload"):
+                    return _JsonResponse(409, {"error": {"code": "already_loading"}})
+                return _JsonResponse(500, {"error": {"code": "backend_unavailable", "message": url}})
+
+        with mock.patch("app.proxy.httpx.AsyncClient", Client):
+            client = TestClient(app)
+            loaded = client.post("/v1/models/qwen3-tts/load", json={"device": "cuda:0"})
+            self.assertEqual(loaded.status_code, 202)
+            self.assertEqual(loaded.json()["state"], "loading")
+            self.assertEqual(loaded.json()["model"], "qwen3-tts-custom")
+            unloaded = client.post("/v1/models/qwen3-tts/unload")
+            self.assertEqual(unloaded.status_code, 202)
+            self.assertEqual(unloaded.json(), {"model": "qwen3-tts", "state": "unloading"})
+            f5_load = client.post("/v1/models/f5-tts/load", json={"device": "cpu"})
+            self.assertEqual(f5_load.status_code, 200)
+            self.assertEqual(f5_load.json(), {"model": "f5-tts", "state": "loaded"})
+            # f5 unload is a single proxy: upstream status and JSON come back unchanged.
+            f5_unload = client.post("/v1/models/f5-tts/unload")
+            self.assertEqual(f5_unload.status_code, 409)
+            self.assertEqual(f5_unload.json()["error"]["code"], "already_loading")
+
+        posted = [url for url, _sent in calls]
+        self.assertTrue(any(url.endswith("/v1/models/qwen3-tts-custom/load") and ":59991" in url for url in posted))
+        self.assertTrue(any(url.endswith("/v1/models/qwen3-tts-clone/unload") for url in posted))
+        self.assertTrue(any(url.endswith("/v1/models/f5-tts/load") and ":59992" in url for url in posted))
+        self.assertTrue(all(not sent for _url, sent in calls))
+        self.assertFalse(any(url.endswith("/v1/models/qwen3-tts/load") for url in posted))
 
 
 if __name__ == "__main__":

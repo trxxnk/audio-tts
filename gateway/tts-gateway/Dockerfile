@@ -16,6 +16,7 @@ COPY gateway/tts-gateway/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY gateway/tts-gateway/app /app/app
+COPY gateway/tts-gateway/demo /app/demo
 
 ENV HOST=0.0.0.0 PORT=9500 RUNTIME=cpu
 EXPOSE 9500

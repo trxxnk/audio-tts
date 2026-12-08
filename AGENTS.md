@@ -23,8 +23,8 @@ CPU/CUDA: [`docs/RUNTIME.md`](docs/RUNTIME.md).
 |------|------|---------|
 | Model servers | `servers/*` | Одна TTS-модель, свой HTTP, свои веса и deps |
 | Gateway | `gateway/tts-gateway` | Каталог, capabilities, routing, strict validation |
-| Shared | `packages/tts_common` | errors, paths, wav/mp3/pcm, reference files |
-| Compose | `compose/docker-compose.{cpu,cuda}.yml` | Отдельные CPU/CUDA образы. Gateway всегда CPU |
+| Shared | `packages/tts_common` | errors, paths, wav/mp3/pcm, reference files, lifecycle весов |
+| Compose | `compose/docker-compose.yml` | Проект `audio-tts`. `*-cuda` (profile `gpu`) и `*-cpu` (profile `cpu`) делят порт и алиас. Шлюз без профиля |
 
 ## Порты
 
@@ -47,14 +47,14 @@ CPU/CUDA: [`docs/RUNTIME.md`](docs/RUNTIME.md).
 
 Каталог: `gateway/tts-gateway/app/catalog.py`. Новая модель = сервер + запись в каталоге + честные `supported_parameters`.
 
-Qwen3: `voice` и `input_references` взаимоисключающие. `instructions` только с preset-голосом. Клон без `ref_text` идёт в x-vector. В памяти по умолчанию одна из двух Qwen-моделей (`QWEN_TTS_KEEP_BOTH=false`).
+Qwen3: `voice` и `input_references` взаимоисключающие. `instructions` только с preset-голосом. Клон без `ref_text` идёт в x-vector. В памяти по умолчанию одна из двух Qwen-моделей (`QWEN_TTS_KEEP_BOTH=false`). Публичный `load` `qwen3-tts` грузит только custom; `unload` снимает custom и clone. Речь по незагруженному компоненту — HTTP 409 `model_not_loaded`, без скрытой загрузки.
 
 F5: референс и `ref_text` обязательны, ответ только `wav`.
 
 ## Веса
 
 - Корень: `models/` или `AUDIO_TTS_MODELS_ROOT`.
-- Первый старт скачивает отсутствующие веса. Без MOCK.
+- `PRELOAD=false`: процесс отвечает на `/health` и `/v1/models` без весов. Скачивание — на `load`, не при старте. Без MOCK.
 - Локальные пути этой машины задаются в `.env` (не в git): CustomVoice и русский F5 в `D:\download-models\...`.
 - Docker не получает эти Windows-пути. Он монтирует `models/qwen3` и `models/f5`.
 
@@ -63,9 +63,14 @@ F5: референс и `ref_text` обязательны, ответ тольк
 `requirements.cpu.txt` / `requirements.cuda.txt`, `Dockerfile.cpu` / `Dockerfile.cuda`.
 
 ```bash
+docker compose -f compose/docker-compose.yml --env-file .env up -d tts-gateway qwen3-tts-cuda f5-tts-cuda
 docker compose -f compose/docker-compose.cpu.yml --env-file .env up --build
 docker compose -f compose/docker-compose.cuda.yml --env-file .env up --build
 ```
+
+`cpu`/`cuda` файлы — ярлыки всего стека. Канонический файл не поднимает оба варианта одного порта. `POST /v1/models/{id}/load|unload` с пустым телом; `status.device` в `GET /v1/models` только показывает устройство процесса.
+
+Маршруты живут в `servers/*`, не в шлюзе. Шлюз их только проксирует. Правка контракта — оба слоя и пересборка их образов (`:cpu` и `:cuda`) вместе. Файл в git при старом теге на порту — контракт не сделан. Проверка и таблица «кто реализует» — в [`../ai-hub/docs/MODEL_LIFECYCLE_CONTRACT.md`](../ai-hub/docs/MODEL_LIFECYCLE_CONTRACT.md).
 
 Теги: `audio-tts/<svc>:cpu|cuda`. Не смешивать CPU и CUDA torch в одном venv.
 

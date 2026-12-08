@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from tts_common.audio import wav_bytes
+from tts_common.lifecycle import F5_MODEL_ID, WeightSlot
 from tts_common.paths import models_dir
 from tts_common.refs import materialize_reference
 
@@ -20,26 +21,17 @@ from app import config
 log = logging.getLogger("f5-tts")
 
 
-def _cuda_available() -> bool:
-    import torch
-
-    return bool(torch.cuda.is_available())
-
-
 def resolve_device() -> str:
+    """Trust the container env. Probing torch here would create a CUDA context."""
     explicit = os.getenv("F5_TTS_DEVICE", "").strip()
     runtime = os.getenv("RUNTIME", "").strip().lower()
     if explicit:
-        if explicit.startswith("cuda") and not _cuda_available():
-            raise RuntimeError(f"F5_TTS_DEVICE={explicit} but CUDA is not available")
         return explicit
     if runtime == "cpu":
         return "cpu"
     if runtime == "cuda":
-        if not _cuda_available():
-            raise RuntimeError("RUNTIME=cuda but CUDA is not available")
         return "cuda"
-    return "cuda" if _cuda_available() else "cpu"
+    return "cpu"
 
 
 def resolve_checkpoint() -> str:
@@ -81,38 +73,40 @@ def split_paragraphs(text: str) -> list[str]:
 class F5Engine:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._model: Any = None
         self.device = ""
         self.checkpoint = ""
         self.vocab = ""
+        self.slot = WeightSlot(F5_MODEL_ID, "", self._lock, self._load_weights)
 
     def prepare(self) -> None:
         self.device = resolve_device()
         self.checkpoint = resolve_checkpoint()
         self.vocab = resolve_vocab()
+        self.slot.set_device(self.device)
 
-    def load(self) -> Any:
-        self.prepare()
-        with self._lock:
-            if self._model is not None:
-                return self._model
-            from f5_tts.api import F5TTS
+    def preload(self) -> None:
+        self.slot.load_blocking(model_id=config.MODEL_ID)
 
-            log.info(
-                "loading F5-TTS model=%s ckpt=%s vocab=%s device=%s",
-                config.MODEL_NAME,
-                self.checkpoint or "(huggingface download)",
-                self.vocab or "(package default)",
-                self.device,
-            )
-            self._model = F5TTS(
-                model=config.MODEL_NAME,
-                ckpt_file=self.checkpoint,
-                vocab_file=self.vocab,
-                device=self.device,
-                hf_cache_dir=str(models_dir("f5", "hub")),
-            )
-            return self._model
+    def _load_weights(self) -> Any:
+        return self._build_model()
+
+    def _build_model(self) -> Any:
+        from f5_tts.api import F5TTS
+
+        log.info(
+            "loading F5-TTS model=%s ckpt=%s vocab=%s device=%s",
+            config.MODEL_NAME,
+            self.checkpoint or "(huggingface download)",
+            self.vocab or "(package default)",
+            self.device,
+        )
+        return F5TTS(
+            model=config.MODEL_NAME,
+            ckpt_file=self.checkpoint,
+            vocab_file=self.vocab,
+            device=self.device,
+            hf_cache_dir=str(models_dir("f5", "hub")),
+        )
 
     def synthesize(
         self,
@@ -134,7 +128,14 @@ class F5Engine:
         refs = references or []
         if len(refs) != 1:
             raise ValueError("f5-tts requires exactly one input reference")
-        ref_path, ref_text = materialize_reference(refs[0])
+        ref = refs[0]
+        if not isinstance(ref, dict):
+            raise ValueError("input_references must be an array")
+        ref_text_hint = ref.get("ref_text")
+        if not isinstance(ref_text_hint, str) or not ref_text_hint.strip():
+            raise ValueError("ref_text is required")
+        self.slot.raise_if_not_loaded()
+        ref_path, ref_text = materialize_reference(ref)
         if not ref_text:
             ref_path.unlink(missing_ok=True)
             raise ValueError("ref_text is required")
@@ -154,12 +155,12 @@ class F5Engine:
             raise ValueError("input is empty")
         if speed <= 0:
             raise ValueError("speed must be > 0")
-        model = self.load()
         seed = int(config.SEED) if config.SEED else None
         pause = max(0.0, config.CHUNK_PAUSE)
         pieces: list[np.ndarray] = []
         sample_rate: int | None = None
         with self._lock:
+            model = self.slot.require()
             for index, chunk in enumerate(chunks):
                 audio, sr, _spec = model.infer(
                     ref_file=str(ref_path),
