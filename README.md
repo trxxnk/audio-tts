@@ -2,6 +2,10 @@
 
 Локальный TTS: model-серверы Qwen3 и F5 и **tts-gateway**. Клиенты ходят только в gateway.
 
+## Вместе с audio-stt и AI Hub
+
+`audio-tts`, [`../audio-stt`](../audio-stt) и [`../ai-hub`](../ai-hub) — один продукт. Удачное решение этого стека переносится в STT (и обратно), когда оно там уместно. Контракт [`docs/TTS_CONTRACT_v0.1.md`](docs/TTS_CONTRACT_v0.1.md) и контракт lifecycle в хабе обновляются в том же изменении. Хаб вызывает речь через gateway `:9500` и `ai-hub/backend/app/adapters/tts.py`. Для агентов — [`AGENTS.md`](AGENTS.md).
+
 ```
 audio-tts/
   docs/TTS_CONTRACT_v0.1.md

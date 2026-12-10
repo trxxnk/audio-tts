@@ -9,6 +9,7 @@ Handoff между сессиями и устройствами. Обновля�
 
 ## Недавно сделано
 
+- **Связка с audio-stt и хабом** (2026-12-10): README, AGENTS и этот контракт фиксируют совместную разработку. Новый приём переносится в `../audio-stt` (или в CONTINUITY объясняется, почему нет), контракт обновляется, хаб подключает его в `adapters/tts.py`.
 - `tts_common.lifecycle.WeightSlot`: состояния unloaded/loading/loaded/unloading/error, пустое тело load/unload, `status.device` из env процесса.
 - Qwen `qwen3-tts`: load → custom, unload → custom+clone, GET отдаёт components. F5: id `f5-tts`, `owned_by` `f5-tts-server`.
 - Речь по незагруженным весам — 409 `model_not_loaded`, без автозагрузки.

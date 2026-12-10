@@ -6,6 +6,8 @@
 **Scope v0.1:** текст → audio bytes; voice / speed / instructions / language / voice clone (ref audio).  
 **Вне scope:** realtime duplex, multi-speaker dialogue turns, image/video refs, URL delivery.
 
+Соседние репозитории развиваются вместе с этим: [`../../audio-stt`](../../audio-stt) (тот же каркас gateway + model servers) и [`../../ai-hub`](../../ai-hub) (продуктовый клиент). Общий приём — lifecycle, форма ошибок, health, capabilities, образы cpu/cuda — переносится в STT и фиксируется здесь и в [`../../ai-hub/docs/MODEL_LIFECYCLE_CONTRACT.md`](../../ai-hub/docs/MODEL_LIFECYCLE_CONTRACT.md). Хаб вызывает только то, что описано в этом контракте и отдаёт `tts-gateway` (`backend/app/adapters/tts.py`, страницы Речь и Монитор).
+
 Base URL: `http://<host>:9500`  
 Префикс: `/v1`.
 

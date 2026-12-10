@@ -7,6 +7,16 @@
 CPU/CUDA: [`docs/RUNTIME.md`](docs/RUNTIME.md).  
 Обзор: [`README.md`](README.md).
 
+## Вместе с audio-stt и AI Hub
+
+Этот репозиторий, [`../audio-stt`](../audio-stt) и [`../ai-hub`](../ai-hub) развиваются как один продукт. Шлюз, model servers, пара образов cpu/cuda и lifecycle весов устроены одинаково. Удачный приём (ошибки, health, load/unload, capabilities, сборка, corporate CA) переносится в audio-stt, когда он там уместен, и обратно. Стеки остаются раздельными: один gateway не обслуживает и речь, и транскрибацию; порты 9400–9413 не занимать.
+
+Правка, которую видит клиент, сделана, когда:
+
+1. Обновлены [`docs/TTS_CONTRACT_v0.1.md`](docs/TTS_CONTRACT_v0.1.md) и, если затронут lifecycle, [`../ai-hub/docs/MODEL_LIFECYCLE_CONTRACT.md`](../ai-hub/docs/MODEL_LIFECYCLE_CONTRACT.md).
+2. В audio-stt тот же приём уже есть, либо в его `docs/CONTINUITY.md` записано, почему перенос не нужен.
+3. Хаб умеет этим пользоваться: каталог и `models.yaml`, `backend/app/adapters/tts.py`, страницы Речь и Монитор. Поле, которое есть только в этом репозитории, хаб не вызовет.
+
 ## Архитектура
 
 ```
