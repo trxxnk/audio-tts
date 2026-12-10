@@ -5,32 +5,31 @@ Handoff между сессиями и устройствами. Обновля�
 
 ## Текущий фокус
 
-- Контракт load/unload на шлюзе `:9500` и model servers `:9510` / `:9511`. Хаб ещё не переведён (`weights: model` — отдельная задача хаба).
+- Шлюз как удобный API для чужих сервисов и для AI Hub. Gradio `http://127.0.0.1:9500/ui` — стенд к этому API, не второй контракт.
+- CUDA-стек (2026-12-10, вечер): образы `tts-gateway:cpu`, `qwen3-tts-server:cuda`, `f5-tts-server:cuda` пересобраны. Шлюз и Qwen пересозданы; короткий WAV пресета Qwen проверен. Контейнер F5 не пересоздавался: образ не изменился, веса остались загружены.
 
 ## Недавно сделано
 
-- **Связка с audio-stt и хабом** (2026-12-10): README, AGENTS и этот контракт фиксируют совместную разработку. Новый приём переносится в `../audio-stt` (или в CONTINUITY объясняется, почему нет), контракт обновляется, хаб подключает его в `adapters/tts.py`.
-- `tts_common.lifecycle.WeightSlot`: состояния unloaded/loading/loaded/unloading/error, пустое тело load/unload, `status.device` из env процесса.
-- Qwen `qwen3-tts`: load → custom, unload → custom+clone, GET отдаёт components. F5: id `f5-tts`, `owned_by` `f5-tts-server`.
-- Речь по незагруженным весам — 409 `model_not_loaded`, без автозагрузки.
-- Шлюз дописывает status (и components у qwen) из upstream GET. Недоступный upstream: `status.value=error`, `device=null`. load/unload проксируются: qwen load бьёт в `qwen3-tts-custom`, unload — в оба компонента.
-- `compose/docker-compose.yml` — проект `audio-tts`. Сервисы `qwen3-tts-cuda` / `qwen3-tts-cpu`, `f5-tts-cuda` / `f5-tts-cpu`, `tts-gateway`. `PRELOAD=false`. cpu/cuda yml оставлены ярлыками.
-- Unit-тесты без весов: `tests/test_gateway.py`, `tests/test_model_lifecycle.py` — 39 passed.
+- **Стенд** (`gateway/tts-gateway/demo/`): поля из `GET /v1/models`, смена модели справа от заголовка, состояние весов (`загружается` / `выгружается` / `загружена` / `не загружена`). Synthesize выгружает другую резидентную модель и грузит выбранную публичным load/unload. `*` и подпись «* обработка бэкенда, не параметр модели» — у полей, которые модель сама не принимает (Qwen: `speed`, `response_format`; F5: `response_format`).
+- **F5, ударения:** в контракте, `description` каталога и на стенде: `+` перед ударной гласной, лучше перед каждой. Хаб уже рисует `description` из `GET /v1/models` (`SpeechSection`), правка адаптера не нужна.
+- Образы CUDA пересобраны с корпоративным CA из `D:\certs\corporate_ca.crt`. Каталога `D:\mycode\certs` на этой машине нет.
 
 ## Открыто / блокеры
 
-- Клон Qwen не грузится кнопкой хаба, пока шлюз не отдаёт id `qwen3-tts-clone` (см. ROADMAP Next).
-- В образе нет SoX (`sox: not found` при импорте). На load/unload не влияет.
+- Клон Qwen не грузится ни кнопкой хаба, ни Synthesize на стенде: публичный `load` `qwen3-tts` поднимает только `qwen3-tts-custom`.
+- В образе Qwen нет SoX (`sox: not found` при импорте). На load/unload и синтез пресета не влияет.
+- В `audio-stt` это не переносилось: разметка ударений — соглашение текста F5, переключение весов — поведение стенда, не шлюза. Автозагрузки внутри `/v1/audio/speech` по-прежнему нет.
 
 ## Решения «почему так»
 
 - Устройство не принимается в теле `load`. `status.device` — строка процесса (`cpu`, `cuda`, `cuda:0`), даже когда веса выгружены.
 - `torch.cuda.empty_cache()` только если строка устройства начинается с `cuda`.
-- Общий автомат в `packages/tts_common/tts_common/lifecycle.py`, серверы не склеивались в один пакет `app`.
+- Стенд оркестрирует load/unload сам. Шлюз на речь по незагруженным весам отвечает 409 `model_not_loaded`.
+- «Use via API» на стенде описывает клиент Gradio, не `POST /v1/audio/speech`.
 
 ## Следующий шаг
 
-- CUDA-образ Qwen пересобран и проверен: Python 3.11.18 (deadsnakes) и `torch==2.15.0+cu134`. `load` пресета на GPU занимает ~4.5 ГиБ, `unload` отдаёт видеопамять. Системный `python3.11` Ubuntu 22.04 (`3.11.0~rc1`) больше не использовать.
+- Если клон Qwen должен включаться из хаба и со стенда, опубликовать id или команду на шлюзе. Без автозагрузки внутри `/v1/audio/speech`.
 
 ## Ссылки
 

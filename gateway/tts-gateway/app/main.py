@@ -105,7 +105,7 @@ def _mount_ui() -> None:
         import tempfile
 
         import gradio as gr
-        from demo.app import demo
+        from demo.app import DEMO_CSS, MIC_HEAD, demo
     except ImportError:
         return
     gr.mount_gradio_app(
@@ -113,6 +113,8 @@ def _mount_ui() -> None:
         demo,
         path="/ui",
         allowed_paths=[tempfile.gettempdir()],
+        css=DEMO_CSS,
+        head=MIC_HEAD,
     )
 
 

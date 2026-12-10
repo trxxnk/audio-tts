@@ -86,7 +86,11 @@ MODELS: list[dict[str, Any]] = [
         "object": "model",
         "owned_by": "f5-tts-server",
         "name": "F5-TTS",
-        "description": "Voice clone from one reference clip and its transcript.",
+        "description": (
+            "Клон с одного референса и его текста. "
+            "Поддерживает разметку ударений: знак + перед ударной гласной. "
+            "Для качества рекомендуется ставить + перед всеми ударными гласными."
+        ),
         "backend": "f5",
         "input_modalities": [
             {"type": "text"},
