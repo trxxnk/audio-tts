@@ -9,6 +9,7 @@ service contract (``POST /v1/audio/speech``, ``GET /v1/models``).
 from __future__ import annotations
 
 import base64
+import math
 import os
 import tempfile
 import time
@@ -249,10 +250,33 @@ def _post_lifecycle(model_id: str, action: str) -> None:
         raise RuntimeError(_error_text(response))
 
 
-def _wait_component(model_id: str, component_id: str, *, loaded: bool) -> None:
+def _pulse(progress, begun: float, expected: float, start: float, end: float, desc: str) -> None:
+    """Move Gradio's progress bar and its elapsed/ETA timer without finishing early."""
+    if progress is None:
+        return
+    elapsed = time.monotonic() - begun
+    frac = 1 - math.exp(-elapsed / max(expected, 0.1))
+    value = start + (end - start) * min(frac, 0.98)
+    step = max(0, min(99, int(round(value * 100))))
+    progress((step, 100), desc=desc, unit="steps")
+
+
+def _wait_component(
+    model_id: str,
+    component_id: str,
+    *,
+    loaded: bool,
+    progress=None,
+    desc: str = "",
+    start: float = 0.0,
+    end: float = 1.0,
+    expected: float = 20.0,
+) -> None:
     deadline = time.monotonic() + TIMEOUT
+    begun = time.monotonic()
     last = "unloaded"
     while time.monotonic() < deadline:
+        _pulse(progress, begun, expected, start, end, desc)
         item = _find_model(_model_items(), model_id)
         if item is None:
             raise RuntimeError(f"Модель не найдена: {model_id}")
@@ -264,29 +288,54 @@ def _wait_component(model_id: str, component_id: str, *, loaded: bool) -> None:
             return
         if not loaded and last == "unloaded":
             return
-        time.sleep(1)
+        time.sleep(0.4)
     raise RuntimeError(f"{model_id}: таймаут ({state_word(last)})")
 
 
-def _switch_weights(model_id: str, component_id: str):
+def _switch_weights(model_id: str, component_id: str, progress) -> None:
     """Unload every other resident model, then load the one this request needs."""
     if component_id == "qwen3-tts-clone":
         raise RuntimeError(
             "qwen3-tts-clone не загружается с этой кнопки: публичный load поднимает только пресет"
         )
     items = _model_items()
-    for other in others_to_unload(items, model_id):
-        yield f"{other} выгружается"
-        _post_lifecycle(other, "unload")
-        _wait_component(other, other, loaded=False)
+    others = others_to_unload(items, model_id)
+    cursor = 0.0
+    if others:
+        share = 0.28 / len(others)
+        for other in others:
+            desc = f"{other} выгружается"
+            _post_lifecycle(other, "unload")
+            _wait_component(
+                other,
+                other,
+                loaded=False,
+                progress=progress,
+                desc=desc,
+                start=cursor,
+                end=cursor + share,
+                expected=8,
+            )
+            cursor += share
     current = _find_model(_model_items(), model_id)
     if current is not None and component_state(current, component_id) == "loaded":
-        yield f"{model_id} загружена"
+        if progress is not None:
+            progress((92, 100), desc=f"{model_id} загружена", unit="steps")
         return
-    yield f"{model_id} загружается"
+    desc = f"{model_id} загружается"
     _post_lifecycle(model_id, "load")
-    _wait_component(model_id, component_id, loaded=True)
-    yield f"{model_id} загружена"
+    _wait_component(
+        model_id,
+        component_id,
+        loaded=True,
+        progress=progress,
+        desc=desc,
+        start=max(cursor, 0.28),
+        end=0.92,
+        expected=25,
+    )
+    if progress is not None:
+        progress((92, 100), desc=f"{model_id} загружена", unit="steps")
 
 
 def synthesize(
@@ -299,15 +348,14 @@ def synthesize(
     response_format: str,
     ref_audio: str | None,
     ref_text: str,
-) -> tuple[str | None, str]:
+    progress=gr.Progress(),
+):
     spoken = (text or "").strip()
     if not spoken:
-        yield None, "Введите текст.", gr.skip()
-        return
+        return None, "Введите текст.", gr.skip()
     form = FORMS.get(model)
     if form is None:
-        yield None, f"Неизвестная модель: {model}", gr.skip()
-        return
+        return None, f"Неизвестная модель: {model}", gr.skip()
 
     fmt = choose(response_format, (form.field("response_format").values if form.field("response_format") else ("wav",)), "wav") or "wav"
     payload: dict = {
@@ -326,8 +374,7 @@ def synthesize(
 
     if ref_field is not None and (has_ref or ref_field.required):
         if not has_ref or ref_path is None:
-            yield None, "Для этой модели нужен референс.", gr.skip()
-            return
+            return None, "Для этой модели нужен референс.", gr.skip()
         item: dict = {
             "type": "audio",
             "format": ref_path.suffix.lstrip(".").lower() or "wav",
@@ -337,16 +384,14 @@ def synthesize(
         if transcript:
             item["ref_text"] = transcript
         elif text_field is not None and text_field.required:
-            yield None, "Для этой модели нужен ref_text — текст, который звучит в референсе.", gr.skip()
-            return
+            return None, "Для этой модели нужен ref_text — текст, который звучит в референсе.", gr.skip()
         payload["input_references"] = [item]
         if form.field("language") and language:
             payload["language"] = language
     else:
         if form.field("voice"):
             if not voice:
-                yield None, "Выберите голос или приложите референс.", gr.skip()
-                return
+                return None, "Выберите голос или приложите референс.", gr.skip()
             payload["voice"] = voice
         if form.field("language") and language:
             payload["language"] = language
@@ -356,22 +401,20 @@ def synthesize(
 
     clone = bool(payload.get("input_references")) and model == "qwen3-tts"
     try:
-        for message in _switch_weights(model, _needed_component(model, clone)):
-            yield None, message, _parameters_view(model)
+        _switch_weights(model, _needed_component(model, clone), progress)
     except RuntimeError as exc:
-        yield None, str(exc), _parameters_view(model)
-        return
+        return None, str(exc), _parameters_view(model)
 
+    # Hide the bar. Gradio then shows the two-square mark and the running timer.
+    progress(None)
     try:
         with httpx.Client(timeout=TIMEOUT) as client:
             response = client.post(f"{GATEWAY_URL}/v1/audio/speech", json=payload)
     except httpx.RequestError as exc:
-        yield None, f"Gateway недоступен ({GATEWAY_URL}): {exc}", gr.skip()
-        return
+        return None, f"Gateway недоступен ({GATEWAY_URL}): {exc}", gr.skip()
 
     if response.status_code >= 400:
-        yield None, _error_text(response), _parameters_view(model)
-        return
+        return None, _error_text(response), _parameters_view(model)
 
     suffix = f".{fmt}" if fmt in {"wav", "mp3", "pcm"} else ".wav"
     fd, name = tempfile.mkstemp(suffix=suffix, prefix="tts-demo-")
@@ -384,7 +427,7 @@ def synthesize(
         note += f" · {duration}s"
     if sample_rate:
         note += f" · {sample_rate} Hz"
-    yield gr.update(value=name, playback_position=0), note, _parameters_view(model)
+    return gr.update(value=name, playback_position=0), note, _parameters_view(model)
 
 
 def _parameters_view(model_id: str, form: ModelForm | None = None) -> str:
@@ -562,6 +605,8 @@ with gr.Blocks(
         inputs=[text, model, voice, language, instructions, speed, response_format, ref_audio, ref_text],
         outputs=[out_audio, out_status, parameters],
         api_description=API_DESCRIPTION,
+        show_progress="full",
+        show_progress_on=out_status,
     )
 
 
