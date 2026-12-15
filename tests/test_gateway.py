@@ -28,7 +28,19 @@ config.F5_URL = "http://127.0.0.1:59992"
 
 
 def _qwen() -> dict:
-    model = get_model("qwen3-tts")
+    model = get_model("qwen3-tts-custom")
+    assert model is not None
+    return model
+
+
+def _clone() -> dict:
+    model = get_model("qwen3-tts-clone")
+    assert model is not None
+    return model
+
+
+def _design() -> dict:
+    model = get_model("qwen3-tts-design")
     assert model is not None
     return model
 
@@ -53,7 +65,9 @@ class CatalogTests(unittest.TestCase):
         response = client.get("/v1/models")
         self.assertEqual(response.status_code, 200)
         ids = [item["id"] for item in response.json()["data"]]
-        self.assertEqual(ids, ["qwen3-tts", "f5-tts"])
+        self.assertEqual(ids, ["qwen3-tts-custom", "qwen3-tts-clone", "qwen3-tts-design", "f5-tts"])
+        for item in response.json()["data"]:
+            self.assertNotIn("components", item)
         for item in response.json()["data"]:
             self.assertNotIn("backend", item)
             self.assertNotIn("lifecycle", item)
@@ -77,7 +91,7 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(payload["language"], "Russian")
         self.assertEqual(payload["response_format"], "wav")
 
-    def test_qwen_rejects_voice_with_reference(self) -> None:
+    def test_qwen_custom_rejects_reference(self) -> None:
         exc = _error(
             _qwen(),
             {
@@ -86,26 +100,64 @@ class ValidateTests(unittest.TestCase):
                 "input_references": [{"type": "audio", "data": "aGk="}],
             },
         )
-        self.assertEqual(exc.detail["param"], "voice")
+        self.assertEqual(exc.detail["code"], "unsupported_parameter")
+        self.assertEqual(exc.detail["param"], "input_references")
 
-    def test_qwen_rejects_instructions_with_reference(self) -> None:
-        exc = _error(
-            _qwen(),
+    def test_qwen_clone_requires_reference_and_allows_empty_text(self) -> None:
+        missing = _error(_clone(), {"input": "Привет"})
+        self.assertEqual(missing.detail["param"], "input_references")
+        voice = _error(
+            _clone(),
             {
                 "input": "Привет",
-                "instructions": "calm",
-                "input_references": [{"type": "audio", "url": "http://127.0.0.1/ref.wav"}],
+                "voice": "dylan",
+                "input_references": [{"data": "aGk="}],
             },
         )
-        self.assertEqual(exc.detail["code"], "unsupported_parameter")
-        self.assertEqual(exc.detail["param"], "instructions")
-
-    def test_qwen_clone_without_ref_text(self) -> None:
+        self.assertEqual(voice.detail["param"], "voice")
         payload = validate_speech(
-            _qwen(),
+            _clone(),
             {"input": "Привет", "input_references": [{"data": "aGk=", "format": "wav"}]},
         )
         self.assertIsNone(payload["input_references"][0]["ref_text"])
+        self.assertNotIn("voice", payload)
+
+    def test_qwen_design_requires_instruct_and_rejects_voice_and_reference(self) -> None:
+        missing = _error(_design(), {"input": "Привет"})
+        self.assertEqual(missing.detail["code"], "missing_parameter")
+        self.assertEqual(missing.detail["param"], "instruct")
+        voice = _error(
+            _design(),
+            {"input": "Привет", "instruct": "тёплый низкий голос", "voice": "dylan"},
+        )
+        self.assertEqual(voice.detail["param"], "voice")
+        reference = _error(
+            _design(),
+            {
+                "input": "Привет",
+                "instruct": "тёплый низкий голос",
+                "input_references": [{"data": "aGk="}],
+            },
+        )
+        self.assertEqual(reference.detail["param"], "input_references")
+        preset = _error(
+            _design(),
+            {"input": "Привет", "instruct": "тёплый низкий голос", "instructions": "calm"},
+        )
+        self.assertEqual(preset.detail["param"], "instructions")
+        payload = validate_speech(
+            _design(),
+            {"input": "Привет", "language": "russian", "instruct": "тёплый низкий голос"},
+        )
+        self.assertEqual(payload["instruct"], "тёплый низкий голос")
+        self.assertEqual(payload["language"], "Russian")
+        self.assertNotIn("voice", payload)
+        self.assertNotIn("instructions", payload)
+        self.assertNotIn("input_references", payload)
+        entry = _design()
+        self.assertEqual(entry["owned_by"], "qwen3-tts-server")
+        self.assertEqual(entry["name"], "Qwen3 Voice Design")
+        self.assertNotIn("components", entry)
 
     def test_f5_requires_reference_and_text(self) -> None:
         missing = _error(_f5(), {"input": "Привет"})
@@ -142,7 +194,10 @@ class ValidateTests(unittest.TestCase):
 
     def test_upstream_down_is_structured(self) -> None:
         client = TestClient(app)
-        response = client.post("/v1/audio/speech", json={"model": "qwen3-tts", "input": "Привет", "voice": "dylan"})
+        response = client.post(
+            "/v1/audio/speech",
+            json={"model": "qwen3-tts-custom", "input": "Привет", "voice": "dylan"},
+        )
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["error"]["code"], "backend_unavailable")
 
@@ -173,48 +228,32 @@ class _JsonResponse:
 
 
 class LifecycleGatewayTests(unittest.TestCase):
-    def test_composite_rules_and_device_from_upstream(self) -> None:
-        qwen = get_model("qwen3-tts")
+    def test_each_qwen_id_loads_only_itself(self) -> None:
+        custom = get_model("qwen3-tts-custom")
+        clone = get_model("qwen3-tts-clone")
+        design = get_model("qwen3-tts-design")
         f5 = get_model("f5-tts")
-        assert qwen is not None and f5 is not None
-        self.assertEqual(load_ids(qwen), ["qwen3-tts-custom"])
-        self.assertEqual(unload_ids(qwen), ["qwen3-tts-custom", "qwen3-tts-clone"])
+        assert custom is not None and clone is not None and design is not None and f5 is not None
+        self.assertEqual(load_ids(custom), ["qwen3-tts-custom"])
+        self.assertEqual(unload_ids(custom), ["qwen3-tts-custom"])
+        self.assertEqual(load_ids(clone), ["qwen3-tts-clone"])
+        self.assertEqual(unload_ids(clone), ["qwen3-tts-clone"])
+        self.assertEqual(load_ids(design), ["qwen3-tts-design"])
+        self.assertEqual(unload_ids(design), ["qwen3-tts-design"])
         self.assertEqual(load_ids(f5), ["f5-tts"])
 
         view = with_runtime_status(
-            qwen,
+            custom,
             [
                 {
-                    "id": "qwen3-tts",
+                    "id": "qwen3-tts-custom",
                     "status": {
-                        "value": "unloaded",
+                        "value": "loaded",
                         "started_at": None,
-                        "ready_at": None,
+                        "ready_at": 10.0,
                         "error": None,
-                        "device": "cpu",
+                        "device": "cuda:0",
                     },
-                    "components": [
-                        {
-                            "id": "qwen3-tts-custom",
-                            "status": {
-                                "value": "loaded",
-                                "started_at": None,
-                                "ready_at": 10.0,
-                                "error": None,
-                                "device": "cuda:0",
-                            },
-                        },
-                        {
-                            "id": "qwen3-tts-clone",
-                            "status": {
-                                "value": "unloaded",
-                                "started_at": None,
-                                "ready_at": None,
-                                "error": None,
-                                "device": "cuda:0",
-                            },
-                        },
-                    ],
                 }
             ],
             None,
@@ -224,14 +263,13 @@ class LifecycleGatewayTests(unittest.TestCase):
         self.assertEqual(view["status"]["ready_at"], 10.0)
         self.assertNotIn("backend", view)
         self.assertNotIn("lifecycle", view)
-        self.assertIn("description", view)
-        self.assertEqual([item["id"] for item in view["components"]], ["qwen3-tts-custom", "qwen3-tts-clone"])
+        self.assertNotIn("components", view)
+        self.assertEqual(view["owned_by"], "qwen3-tts-server")
 
-        down = with_runtime_status(qwen, None, "Backend unavailable")
+        down = with_runtime_status(custom, None, "Backend unavailable")
         self.assertEqual(down["status"]["value"], "error")
         self.assertIsNone(down["status"]["device"])
-        self.assertEqual(len(down["components"]), 2)
-        self.assertIsNone(down["components"][0]["status"]["device"])
+        self.assertNotIn("components", down)
 
         f5_view = with_runtime_status(
             f5,
@@ -258,16 +296,19 @@ class LifecycleGatewayTests(unittest.TestCase):
         response = client.get("/v1/models")
         self.assertEqual(response.status_code, 200)
         by_id = {item["id"]: item for item in response.json()["data"]}
-        self.assertEqual(set(by_id), {"qwen3-tts", "f5-tts"})
+        self.assertEqual(
+            set(by_id),
+            {"qwen3-tts-custom", "qwen3-tts-clone", "qwen3-tts-design", "f5-tts"},
+        )
         for item in by_id.values():
             self.assertEqual(item["status"]["value"], "error")
             self.assertIsNone(item["status"]["device"])
             self.assertTrue(item["status"]["error"])
             self.assertNotIn("lifecycle", item)
-        self.assertEqual(
-            [item["id"] for item in by_id["qwen3-tts"]["components"]],
-            ["qwen3-tts-custom", "qwen3-tts-clone"],
-        )
+            self.assertNotIn("components", item)
+        self.assertEqual(by_id["qwen3-tts-custom"]["owned_by"], "qwen3-tts-server")
+        self.assertEqual(by_id["qwen3-tts-clone"]["owned_by"], "qwen3-tts-server")
+        self.assertEqual(by_id["qwen3-tts-design"]["owned_by"], "qwen3-tts-server")
         one = client.get("/v1/models/f5-tts")
         self.assertEqual(one.status_code, 200)
         self.assertEqual(one.json()["status"]["value"], "error")
@@ -313,13 +354,15 @@ class LifecycleGatewayTests(unittest.TestCase):
 
         with mock.patch("app.proxy.httpx.AsyncClient", Client):
             client = TestClient(app)
-            loaded = client.post("/v1/models/qwen3-tts/load", json={"device": "cuda:0"})
+            loaded = client.post("/v1/models/qwen3-tts-custom/load", json={"device": "cuda:0"})
             self.assertEqual(loaded.status_code, 202)
             self.assertEqual(loaded.json()["state"], "loading")
             self.assertEqual(loaded.json()["model"], "qwen3-tts-custom")
-            unloaded = client.post("/v1/models/qwen3-tts/unload")
-            self.assertEqual(unloaded.status_code, 202)
-            self.assertEqual(unloaded.json(), {"model": "qwen3-tts", "state": "unloading"})
+            missing = client.post("/v1/models/qwen3-tts/load")
+            self.assertEqual(missing.status_code, 404)
+            unloaded = client.post("/v1/models/qwen3-tts-clone/unload")
+            self.assertEqual(unloaded.status_code, 200)
+            self.assertEqual(unloaded.json()["model"], "qwen3-tts-clone")
             f5_load = client.post("/v1/models/f5-tts/load", json={"device": "cpu"})
             self.assertEqual(f5_load.status_code, 200)
             self.assertEqual(f5_load.json(), {"model": "f5-tts", "state": "loaded"})
@@ -334,6 +377,7 @@ class LifecycleGatewayTests(unittest.TestCase):
         self.assertTrue(any(url.endswith("/v1/models/f5-tts/load") and ":59992" in url for url in posted))
         self.assertTrue(all(not sent for _url, sent in calls))
         self.assertFalse(any(url.endswith("/v1/models/qwen3-tts/load") for url in posted))
+        self.assertFalse(any(url.endswith("/v1/models/qwen3-tts-custom/unload") for url in posted))
 
 
 if __name__ == "__main__":

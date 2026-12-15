@@ -37,7 +37,9 @@ BACKEND_NOTE = "* обработка бэкенда, не параметр мо�
 
 # Applied after the model returns audio. The catalog does not say this.
 _BACKEND_FIELDS = {
-    "qwen3-tts": frozenset({"speed", "response_format"}),
+    "qwen3-tts-custom": frozenset({"speed", "response_format"}),
+    "qwen3-tts-clone": frozenset({"speed", "response_format"}),
+    "qwen3-tts-design": frozenset({"speed", "response_format"}),
     "f5-tts": frozenset({"response_format"}),
 }
 
@@ -93,6 +95,12 @@ def form_from_model(item: dict) -> ModelForm | None:
         if voice and voice.get("references") == "excluded":
             note = "строка, только вместе с voice, не с референсом"
         fields.append(FieldSpec("instructions", "string", note))
+
+    if "instruct" in params:
+        spec = params.get("instruct") if isinstance(params.get("instruct"), dict) else {}
+        fields.append(
+            FieldSpec("instruct", "string", "описание голоса", required=bool(spec.get("required")))
+        )
 
     speed = params.get("speed") if isinstance(params.get("speed"), dict) else None
     if speed and "min" in speed and "max" in speed:

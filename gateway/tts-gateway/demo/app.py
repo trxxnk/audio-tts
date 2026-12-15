@@ -238,8 +238,6 @@ def _find_model(items: list[dict], model_id: str) -> dict | None:
 
 
 def _needed_component(model_id: str, clone: bool) -> str:
-    if model_id == "qwen3-tts":
-        return "qwen3-tts-clone" if clone else "qwen3-tts-custom"
     return model_id
 
 
@@ -294,10 +292,6 @@ def _wait_component(
 
 def _switch_weights(model_id: str, component_id: str, progress) -> None:
     """Unload every other resident model, then load the one this request needs."""
-    if component_id == "qwen3-tts-clone":
-        raise RuntimeError(
-            "qwen3-tts-clone не загружается с этой кнопки: публичный load поднимает только пресет"
-        )
     items = _model_items()
     others = others_to_unload(items, model_id)
     cursor = 0.0
@@ -396,7 +390,11 @@ def synthesize(
         if form.field("language") and language:
             payload["language"] = language
         style = (instructions or "").strip()
-        if style and form.field("instructions"):
+        if form.field("instruct"):
+            if not style:
+                return None, "Укажите описание голоса.", gr.skip()
+            payload["instruct"] = style
+        elif style and form.field("instructions"):
             payload["instructions"] = style
 
     clone = bool(payload.get("input_references")) and model == "qwen3-tts"
@@ -464,7 +462,8 @@ def _updates(model_id: str, voice: str | None, language: str | None, speed: floa
 
     voice_field = form.field("voice")
     language_field = form.field("language")
-    instructions_field = form.field("instructions")
+    instructions_field = form.field("instruct") or form.field("instructions")
+    instructions_label = "Описание голоса" if form.field("instruct") else "Instructions"
     speed_field = form.field("speed")
     format_field = form.field("response_format")
     ref_field = form.field("input_references")
@@ -494,7 +493,7 @@ def _updates(model_id: str, voice: str | None, language: str | None, speed: floa
     return (
         voice_update,
         language_update,
-        gr.update(visible=instructions_field is not None),
+        gr.update(visible=instructions_field is not None, label=instructions_label),
         speed_update,
         gr.update(
             visible=format_field is not None,

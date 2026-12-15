@@ -3,7 +3,9 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import unquote
 
-from tts_common.lifecycle import F5_MODEL_ID, QWEN_CLONE_ID, QWEN_CUSTOM_ID, QWEN_MODEL_ID
+from tts_common.lifecycle import F5_MODEL_ID, QWEN_CLONE_ID, QWEN_CUSTOM_ID
+
+QWEN_DESIGN_ID = "qwen3-tts-design"
 
 # Preset ids match Qwen3-TTS-12Hz-1.7B-CustomVoice spk_id keys.
 QWEN_VOICES = [
@@ -35,22 +37,40 @@ QWEN_LANGUAGES = [
 _HIDDEN = ("backend", "lifecycle")
 
 
+_QWEN_SPEED = {"type": "range", "min": 0.25, "max": 4.0}
+_QWEN_FORMAT = {"type": "enum", "values": ["wav", "mp3", "pcm"]}
+_QWEN_LANGUAGE = {"type": "enum", "values": QWEN_LANGUAGES}
+
+
 MODELS: list[dict[str, Any]] = [
     {
-        "id": QWEN_MODEL_ID,
+        "id": QWEN_CUSTOM_ID,
         "object": "model",
         "owned_by": "qwen3-tts-server",
-        "name": "Qwen3 TTS",
-        "description": (
-            "CustomVoice 1.7B preset speakers, optional style instructions. "
-            "One reference clip switches the request to the Base clone model; "
-            "voice and instructions are not combined with that clip."
-        ),
+        "name": "Qwen3 CustomVoice",
+        "description": "Пресет-голоса CustomVoice 1.7B. Голос, язык и instructions. Референса нет.",
         "backend": "qwen",
-        "lifecycle": {
-            "default_component": QWEN_CUSTOM_ID,
-            "components": [QWEN_CUSTOM_ID, QWEN_CLONE_ID],
-        },
+        "input_modalities": [{"type": "text"}],
+        "output_modalities": [
+            {
+                "type": "speech",
+                "supported_parameters": {
+                    "voice": {"type": "enum", "values": QWEN_VOICES},
+                    "language": _QWEN_LANGUAGE,
+                    "instructions": {"type": "string"},
+                    "speed": _QWEN_SPEED,
+                    "response_format": _QWEN_FORMAT,
+                },
+            }
+        ],
+    },
+    {
+        "id": QWEN_CLONE_ID,
+        "object": "model",
+        "owned_by": "qwen3-tts-server",
+        "name": "Qwen3 Voice Clone",
+        "description": "Клон Base 1.7B с одного референса. Текст референса необязателен.",
+        "backend": "qwen",
         "input_modalities": [
             {"type": "text"},
             {
@@ -65,18 +85,29 @@ MODELS: list[dict[str, Any]] = [
             {
                 "type": "speech",
                 "supported_parameters": {
-                    "voice": {
-                        "type": "enum",
-                        "values": QWEN_VOICES,
-                        "references": "excluded",
-                    },
-                    "language": {"type": "enum", "values": QWEN_LANGUAGES},
-                    "instructions": {"type": "string"},
-                    "speed": {"type": "range", "min": 0.25, "max": 4.0},
-                    "response_format": {
-                        "type": "enum",
-                        "values": ["wav", "mp3", "pcm"],
-                    },
+                    "language": _QWEN_LANGUAGE,
+                    "speed": _QWEN_SPEED,
+                    "response_format": _QWEN_FORMAT,
+                },
+            }
+        ],
+    },
+    {
+        "id": QWEN_DESIGN_ID,
+        "object": "model",
+        "owned_by": "qwen3-tts-server",
+        "name": "Qwen3 Voice Design",
+        "description": "Голос по описанию, VoiceDesign 1.7B. Текст, язык и instruct. Референса и пресета голоса нет.",
+        "backend": "qwen",
+        "input_modalities": [{"type": "text"}],
+        "output_modalities": [
+            {
+                "type": "speech",
+                "supported_parameters": {
+                    "language": _QWEN_LANGUAGE,
+                    "instruct": {"type": "string", "required": True},
+                    "speed": _QWEN_SPEED,
+                    "response_format": _QWEN_FORMAT,
                 },
             }
         ],

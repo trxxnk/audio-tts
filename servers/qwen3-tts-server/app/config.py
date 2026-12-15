@@ -19,6 +19,7 @@ PORT = int(env("QWEN_TTS_PORT", "9510") or "9510")
 MODEL_ID = QWEN_MODEL_ID
 CUSTOM_REPO = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 CLONE_REPO = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+DESIGN_REPO = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
 
 ensure_dir(models_dir("qwen3"))
 os.environ.setdefault("HF_HOME", str(models_dir("qwen3")))

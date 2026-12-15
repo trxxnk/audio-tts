@@ -25,13 +25,29 @@ def _forms():
 class DemoFormTests(unittest.TestCase):
     def test_qwen_and_f5_expose_different_fields(self) -> None:
         forms = _forms()
-        qwen = forms["qwen3-tts"]
+        qwen = forms["qwen3-tts-custom"]
+        clone = forms["qwen3-tts-clone"]
+        design = forms["qwen3-tts-design"]
         f5 = forms["f5-tts"]
 
         self.assertEqual(
             [field.name for field in qwen.fields],
-            ["voice", "language", "instructions", "speed", "response_format", "input_references", "ref_text"],
+            ["voice", "language", "instructions", "speed", "response_format"],
         )
+        self.assertEqual(
+            [field.name for field in clone.fields],
+            ["language", "speed", "response_format", "input_references", "ref_text"],
+        )
+        self.assertTrue(clone.field("input_references").required)
+        self.assertFalse(clone.field("ref_text").required)
+        self.assertEqual(
+            [field.name for field in design.fields],
+            ["language", "instruct", "speed", "response_format"],
+        )
+        self.assertTrue(design.field("instruct").required)
+        self.assertIsNone(design.field("voice"))
+        self.assertIsNone(design.field("input_references"))
+        self.assertTrue(design.field("speed").backend)
         self.assertEqual(
             [field.name for field in f5.fields],
             ["speed", "response_format", "input_references", "ref_text"],
@@ -41,11 +57,11 @@ class DemoFormTests(unittest.TestCase):
         self.assertEqual(f5.field("response_format").values, ("wav",))
         self.assertTrue(f5.field("input_references").required)
         self.assertTrue(f5.field("ref_text").required)
-        self.assertFalse(qwen.field("input_references").required)
+        self.assertIsNone(qwen.field("input_references"))
 
     def test_backend_fields_are_marked_and_model_fields_are_not(self) -> None:
         forms = _forms()
-        qwen = forms["qwen3-tts"]
+        qwen = forms["qwen3-tts-custom"]
         f5 = forms["f5-tts"]
         self.assertTrue(qwen.field("speed").backend)
         self.assertFalse(f5.field("speed").backend)
@@ -81,7 +97,7 @@ class DemoFormTests(unittest.TestCase):
 
     def test_speed_clamps_to_the_selected_model(self) -> None:
         forms = _forms()
-        self.assertEqual(clamp_speed(forms["qwen3-tts"], 3.5), 3.5)
+        self.assertEqual(clamp_speed(forms["qwen3-tts-custom"], 3.5), 3.5)
         self.assertEqual(clamp_speed(forms["f5-tts"], 3.5), 2.0)
         self.assertEqual(clamp_speed(forms["f5-tts"], 0.1), 0.5)
 

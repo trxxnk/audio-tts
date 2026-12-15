@@ -301,62 +301,150 @@ class QwenLifecycleTests(_ServerCase, unittest.TestCase):
     app = QWEN_APP
     engine = QWEN_ENGINE
     cfg = QWEN_CONFIG
-    model_id = "qwen3-tts"
+    model_id = "qwen3-tts-custom"
 
     def slots(self) -> list:
-        return [self.engine.custom_slot, self.engine.clone_slot]
+        return [self.engine.custom_slot, self.engine.clone_slot, self.engine.design_slot]
 
     def install_loader(self, fn) -> None:
         self.engine._from_pretrained = fn
 
     def speech_body(self) -> dict:
-        return {"input": "Привет", "voice": "dylan"}
+        return {"model": "qwen3-tts-custom", "input": "Привет", "voice": "dylan"}
 
-    def test_public_load_is_custom_only_and_unload_clears_both(self) -> None:
+    def _models(self) -> dict[str, dict]:
         assert self.client is not None
-        self.client.post("/v1/models/qwen3-tts/load")
-        catalog = self.wait_value("loaded")
-        comps = _components(catalog)
-        self.assertEqual(comps["qwen3-tts-custom"]["value"], "loaded")
-        self.assertEqual(comps["qwen3-tts-custom"]["device"], "cpu")
-        self.assertEqual(comps["qwen3-tts-clone"]["value"], "unloaded")
-        self.assertEqual(comps["qwen3-tts-clone"]["device"], "cpu")
+        return {item["id"]: item for item in self.client.get("/v1/models").json()["data"]}
+
+    def test_load_and_unload_touch_only_that_checkpoint(self) -> None:
+        assert self.client is not None
+        parent = self.client.post("/v1/models/qwen3-tts/load")
+        self.assertEqual(parent.status_code, 404)
+        self.client.post("/v1/models/qwen3-tts-custom/load")
+        self.wait_value("loaded")
+        models = self._models()
+        self.assertEqual(
+            set(models),
+            {"qwen3-tts-custom", "qwen3-tts-clone", "qwen3-tts-design"},
+        )
+        self.assertNotIn("components", models["qwen3-tts-custom"])
+        self.assertNotIn("components", models["qwen3-tts-design"])
+        self.assertEqual(models["qwen3-tts-custom"]["status"]["value"], "loaded")
+        self.assertEqual(models["qwen3-tts-custom"]["owned_by"], "qwen3-tts-server")
+        self.assertEqual(models["qwen3-tts-design"]["name"], "Qwen3 Voice Design")
+        self.assertEqual(models["qwen3-tts-design"]["owned_by"], "qwen3-tts-server")
+        self.assertEqual(models["qwen3-tts-clone"]["status"]["value"], "unloaded")
+        self.assertEqual(models["qwen3-tts-design"]["status"]["value"], "unloaded")
         self.assertEqual(self.calls, 1)
-        self.assertEqual(catalog["data"][0]["owned_by"], "qwen3-tts-server")
-        self.cfg.KEEP_BOTH = True
+        self.cfg.KEEP_BOTH = False
         self.client.post("/v1/models/qwen3-tts-clone/load")
         deadline = time.time() + 3
         while time.time() < deadline:
-            comps = _components(self.client.get("/v1/models").json())
-            if comps["qwen3-tts-custom"]["value"] == "loaded" and comps["qwen3-tts-clone"]["value"] == "loaded":
+            models = self._models()
+            custom = models["qwen3-tts-custom"]["status"]["value"]
+            clone = models["qwen3-tts-clone"]["status"]["value"]
+            if custom == "loaded" and clone == "loaded":
                 break
             time.sleep(0.02)
         else:
-            raise AssertionError(self.client.get("/v1/models").json())
+            raise AssertionError(self._models())
         self.assertEqual(self.calls, 2)
-        dropped = self.client.post("/v1/models/qwen3-tts/unload")
+        dropped = self.client.post("/v1/models/qwen3-tts-custom/unload")
         self.assertEqual(dropped.status_code, 200)
-        comps = _components(self.client.get("/v1/models").json())
-        self.assertEqual(comps["qwen3-tts-custom"]["value"], "unloaded")
-        self.assertEqual(comps["qwen3-tts-clone"]["value"], "unloaded")
+        models = self._models()
+        self.assertEqual(models["qwen3-tts-custom"]["status"]["value"], "unloaded")
+        self.assertEqual(models["qwen3-tts-clone"]["status"]["value"], "loaded")
+        self.assertEqual(models["qwen3-tts-design"]["status"]["value"], "unloaded")
 
-    def test_keep_both_false_evicts_the_other_component(self) -> None:
+    def test_design_load_leaves_the_other_checkpoints(self) -> None:
         assert self.client is not None
-        self.cfg.KEEP_BOTH = False
         self.client.post("/v1/models/qwen3-tts-custom/load")
         self.wait_value("loaded")
-        self.client.post("/v1/models/qwen3-tts-clone/load")
+        self.client.post("/v1/models/qwen3-tts-design/load")
         deadline = time.time() + 3
-        last = None
         while time.time() < deadline:
-            last = self.client.get("/v1/models").json()
-            comps = _components(last)
-            if comps["qwen3-tts-clone"]["value"] == "loaded" and comps["qwen3-tts-custom"]["value"] == "unloaded":
-                self.assertEqual(_status(last)["value"], "loaded")
-                self.assertEqual(_status(last)["device"], "cpu")
-                return
+            models = self._models()
+            if models["qwen3-tts-design"]["status"]["value"] == "loaded":
+                break
             time.sleep(0.02)
-        raise AssertionError(last)
+        else:
+            raise AssertionError(self._models())
+        models = self._models()
+        self.assertEqual(models["qwen3-tts-custom"]["status"]["value"], "loaded")
+        self.assertEqual(models["qwen3-tts-clone"]["status"]["value"], "unloaded")
+        self.assertEqual(self.calls, 2)
+        dropped = self.client.post("/v1/models/qwen3-tts-design/unload")
+        self.assertEqual(dropped.status_code, 200)
+        models = self._models()
+        self.assertEqual(models["qwen3-tts-design"]["status"]["value"], "unloaded")
+        self.assertEqual(models["qwen3-tts-custom"]["status"]["value"], "loaded")
+
+    def test_unloaded_design_speech_is_409(self) -> None:
+        assert self.client is not None
+        speech = self.client.post(
+            "/v1/audio/speech",
+            json={
+                "model": "qwen3-tts-design",
+                "input": "Привет",
+                "language": "Russian",
+                "instruct": "тёплый низкий голос",
+            },
+        )
+        self.assertEqual(speech.status_code, 409)
+        self.assertIn("не загружена", speech.json()["error"]["message"])
+        self.assertEqual(self.calls, 0)
+
+    def test_design_speech_calls_generate_voice_design(self) -> None:
+        assert self.client is not None
+
+        class Fake:
+            kwargs: dict | None = None
+
+            def generate_voice_design(self, **kwargs):
+                Fake.kwargs = kwargs
+                return [np.zeros(240, dtype=np.float32)], 24000
+
+        self.install_loader(lambda *_args, **_kwargs: Fake())
+        self.client.post("/v1/models/qwen3-tts-design/load")
+        deadline = time.time() + 3
+        while time.time() < deadline:
+            if self._models()["qwen3-tts-design"]["status"]["value"] == "loaded":
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError(self._models())
+        speech = self.client.post(
+            "/v1/audio/speech",
+            json={
+                "model": "qwen3-tts-design",
+                "input": "Привет",
+                "language": "Russian",
+                "instruct": "тёплый низкий голос",
+            },
+        )
+        self.assertEqual(speech.status_code, 200, speech.text)
+        self.assertTrue(speech.content.startswith(b"RIFF"))
+        assert Fake.kwargs is not None
+        self.assertEqual(Fake.kwargs["text"], "Привет")
+        self.assertEqual(Fake.kwargs["instruct"], "тёплый низкий голос")
+        self.assertEqual(Fake.kwargs["language"], "Russian")
+        self.assertTrue(Fake.kwargs["non_streaming_mode"])
+        self.assertTrue(Fake.kwargs["do_sample"])
+        self.assertNotIn("speaker", Fake.kwargs)
+
+    def test_unloaded_clone_speech_is_409(self) -> None:
+        assert self.client is not None
+        speech = self.client.post(
+            "/v1/audio/speech",
+            json={
+                "model": "qwen3-tts-clone",
+                "input": "Привет",
+                "input_references": [{"data": "aGk="}],
+            },
+        )
+        self.assertEqual(speech.status_code, 409)
+        self.assertIn("не загружена", speech.json()["error"]["message"])
+        self.assertEqual(self.calls, 0)
 
     def test_loaded_speech_does_not_reload(self) -> None:
         assert self.client is not None
@@ -374,7 +462,7 @@ class QwenLifecycleTests(_ServerCase, unittest.TestCase):
             return Fake()
 
         self.install_loader(loader)
-        self.client.post("/v1/models/qwen3-tts/load")
+        self.client.post("/v1/models/qwen3-tts-custom/load")
         self.wait_value("loaded")
         for _ in range(2):
             speech = self.client.post("/v1/audio/speech", json=self.speech_body())

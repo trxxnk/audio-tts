@@ -47,9 +47,11 @@ Base URL: `http://<host>:9500`
 
 Живой каталог — `GET /v1/models`. Ниже паспорт того, что реально обслуживает gateway.
 
-### `qwen3-tts`
+Один процесс `qwen3-tts-server` публикует три модели. Родителя `qwen3-tts` и поля `components` нет. `load`/`unload` по id снимает только этот чекпоинт и не выгружает соседние. Синтез незагруженной модели — `409` `model_not_loaded`, веса сами не грузятся.
 
-Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс переключает запрос на Base (клон). `voice` и `instructions` с референсом не сочетаются.
+### `qwen3-tts-custom`
+
+«Qwen3 CustomVoice». Пресет-голоса CustomVoice 1.7B. Голос, язык и `instructions`. Референса нет: `input_references` → `400`.
 
 Голоса: `vivian`, `serena`, `uncle_fu`, `dylan`, `eric`, `ryan`, `aiden`, `ono_anna`, `sohee`.
 
@@ -57,7 +59,15 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 
 `speed` 0.25–4.0 (ffmpeg atempo после синтеза). Форматы: `wav` (default), `mp3`, `pcm`.
 
-`ref_text` у клона необязателен. Если его нет, сервер клонирует по эмбеддингу диктора (x-vector).
+### `qwen3-tts-clone`
+
+«Qwen3 Voice Clone». Клон Base 1.7B. `input_references` обязателен (один клип). `ref_text` необязателен: если его нет, сервер клонирует по эмбеддингу диктора (x-vector). Полей `voice` и `instructions` нет. Язык и `speed` — как у CustomVoice.
+
+### `qwen3-tts-design`
+
+«Qwen3 Voice Design». Чекпоинт `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign`. Тело: `input`, `language` и обязательный непустой `instruct` (описание голоса). Пресета `voice` и `input_references` нет: оба поля → `400`. `instructions` тоже не принимается. Язык и `speed` — как у CustomVoice. Пустой `instruct` → `400` `missing_parameter`.
+
+Локальные веса: `QWEN_TTS_DESIGN_MODEL` или каталог `models/qwen3/voice-design` с `config.json`, иначе репозиторий Hugging Face. Старт процесса этот чекпоинт не грузит.
 
 ### `f5-tts`
 
@@ -73,7 +83,7 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 | `range` | `speed` |
 | `boolean` | флаг |
 | `unknown` | поле принимается, фиксированного списка нет |
-| `string` | свободный текст (`instructions`) |
+| `string` | свободный текст (`instructions`, `instruct`) |
 
 ### Особые правила в паспорте
 
@@ -85,7 +95,7 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 
 **Отсутствие ключа** = параметр не поддерживается → **400** в strict.
 
-Без `voice` и без референса `qwen3-tts` отвечает `400 missing_parameter` (`voice`).
+Без `voice` `qwen3-tts-custom` отвечает `400 missing_parameter` (`voice`). Без референса `qwen3-tts-clone` отвечает `400 missing_parameter` (`input_references`). Без `instruct` `qwen3-tts-design` отвечает `400 missing_parameter` (`instruct`). `owned_by` трёх моделей Qwen — `qwen3-tts-server`. В `/health` ключ `upstreams.qwen3-tts` — это процесс, не id каталога.
 
 ---
 
@@ -101,11 +111,12 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 |------|-------|-----|--------|
 | `model` | да | string | id из каталога |
 | `input` | да | string | текст для озвучки, до 8000 символов |
-| `voice` | условно | string | голос из enum; для `qwen3-tts` обязателен, если нет `input_references` |
+| `voice` | условно | string | голос из enum; обязателен для `qwen3-tts-custom` |
 | `language` | нет | string | язык из enum модели |
 | `speed` | нет | number | темп; проверить range модели |
-| `instructions` | нет | string | стиль/эмоция/тон. У `qwen3-tts` только вместе с `voice` |
-| `input_references` | условно | array | clone. Обязателен для `f5-tts` |
+| `instructions` | нет | string | стиль/эмоция/тон. Только у `qwen3-tts-custom` |
+| `instruct` | условно | string | описание голоса. Обязателен для `qwen3-tts-design`, у остальных моделей не принимается |
+| `input_references` | условно | array | обязателен для `qwen3-tts-clone` и `f5-tts` |
 | `response_format` | нет | string | `wav` (default) \| `mp3` \| `pcm` — по паспорту модели |
 
 Неизвестное поле при `STRICT=true` → `400 unsupported_parameter`.
@@ -162,11 +173,15 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 |----------|-----------|
 | неизвестная модель | 404 `model_not_found` |
 | `voice` не в enum | 400 `invalid_parameter` |
-| `qwen3-tts` без `voice` и без референса | 400 `missing_parameter` |
-| `voice` + `input_references` при `references: excluded` | 400 |
-| `instructions` + `input_references` у `qwen3-tts` | 400 `unsupported_parameter` |
+| `qwen3-tts-custom` без `voice` | 400 `missing_parameter` |
+| `qwen3-tts-custom` с `input_references` | 400 `unsupported_parameter` |
+| `qwen3-tts-clone` без референса | 400 `missing_parameter` |
+| `voice` или `instructions` у `qwen3-tts-clone` | 400 `unsupported_parameter` |
+| `qwen3-tts-design` без `instruct` | 400 `missing_parameter` |
+| `voice`, `instructions` или `input_references` у `qwen3-tts-design` | 400 `unsupported_parameter` |
+| модель не загружена | 409 `model_not_loaded`, веса не грузятся |
 | `speed` вне range | 400 |
-| `instructions` / `language` / `voice` при отсутствии в capabilities | 400 |
+| `instructions` / `instruct` / `language` / `voice` при отсутствии в capabilities | 400 |
 | `input_references` при отсутствии audio modality | 400 |
 | F5 без референса | 400 `missing_parameter` |
 | клон без `ref_text`, а модель `ref_text: required` | 400 `missing_parameter` |
@@ -205,7 +220,9 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 
 | id | Native |
 |----|--------|
-| `qwen3-tts` | `qwen_tts.Qwen3TTSModel` (`generate_custom_voice` / `generate_voice_clone`) |
+| `qwen3-tts-custom` | `qwen_tts.Qwen3TTSModel.generate_custom_voice` |
+| `qwen3-tts-clone` | `qwen_tts.Qwen3TTSModel.generate_voice_clone` |
+| `qwen3-tts-design` | `qwen_tts.Qwen3TTSModel.generate_voice_design(text, instruct, language=..., non_streaming_mode=True, do_sample=True)` |
 | `f5-tts` | `f5_tts.api.F5TTS.infer` |
 
 ---
@@ -218,7 +235,8 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 | `voice` / `speaker` | `voice` |
 | `speed` | `speed` |
 | F5 `ref_file` + `ref_text` | `input_references[0]` + `ref_text` |
-| style / instruct | `instructions` |
+| style / instruct у CustomVoice | `instructions` |
+| описание голоса Voice Design | `instruct` |
 | ответ WAV | `response_format=wav` |
 
 Хабу достаточно `TTS_API_URL=http://127.0.0.1:9500` вместо прямых вызовов студий на :9300 и :9310.
@@ -244,3 +262,5 @@ Preset-голоса Qwen3-TTS CustomVoice 1.7B. Один референс пер
 | 0.1 | 2026-12-04 | Первый контракт: speech + voices/speed/instructions/clone refs + capabilities |
 | 0.1 | 2026-12-04 | Порт gateway **9500** (9410 занят whisper). Каталог приведён к Qwen3 CustomVoice+Base и F5. Пример `piper-demo` убран |
 | 0.1 | 2026-12-10 | У `f5-tts` в паспорте и `description` зафиксирована разметка ударений: `+` перед ударной гласной |
+| 0.1 | 2026-12-15 | Qwen: две модели одного сервера, `qwen3-tts-custom` и `qwen3-tts-clone`. Родителя и `components` нет. `load`/`unload` по id. Незагруженная модель — 409 |
+| 0.1 | 2026-12-15 | Третья модель `qwen3-tts-design` («Qwen3 Voice Design»): `input`, `language`, обязательный `instruct`. Пресета и референса нет. `load`/`unload` по id не снимает CustomVoice и Voice Clone |

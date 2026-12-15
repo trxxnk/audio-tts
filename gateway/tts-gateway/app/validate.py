@@ -12,6 +12,7 @@ _KNOWN_FIELDS = {
     "voice",
     "speed",
     "instructions",
+    "instruct",
     "input_references",
     "response_format",
     "language",
@@ -194,6 +195,26 @@ def validate_speech(model: dict[str, Any], body: dict[str, Any]) -> dict[str, An
             param="instructions",
         )
 
+    instruct = body.get("instruct")
+    instruct_present = isinstance(instruct, str) and bool(instruct.strip())
+    if instruct is not None and not isinstance(instruct, str):
+        raise_api_error(400, "instruct must be a string", code="invalid_parameter", param="instruct")
+    instruct_cap = caps.get("instruct") if isinstance(caps.get("instruct"), dict) else {}
+    if instruct_present and "instruct" not in caps:
+        raise_api_error(
+            400,
+            f"Model {mid} does not support instruct",
+            code="unsupported_parameter",
+            param="instruct",
+        )
+    if instruct_cap.get("required") and not instruct_present:
+        raise_api_error(
+            400,
+            f"Model {mid} requires instruct",
+            code="missing_parameter",
+            param="instruct",
+        )
+
     speed = None
     if "speed" in body and body["speed"] is not None:
         if "speed" not in caps:
@@ -261,6 +282,8 @@ def validate_speech(model: dict[str, Any], body: dict[str, Any]) -> dict[str, An
         payload["voice"] = voice
     if instructions_present:
         payload["instructions"] = instructions.strip()
+    if instruct_present:
+        payload["instruct"] = instruct.strip()
     if speed is not None:
         payload["speed"] = speed
     if language is not None:

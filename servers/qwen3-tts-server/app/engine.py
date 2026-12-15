@@ -1,4 +1,4 @@
-"""Qwen3-TTS CustomVoice + Base clone. Weights load from disk or Hugging Face."""
+"""Qwen3-TTS CustomVoice, Base clone and Voice Design. Weights load from disk or Hugging Face."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from typing import Any
 
 from tts_common.audio import encode_speech
 from tts_common.lifecycle import QWEN_CLONE_ID, QWEN_CUSTOM_ID, WeightSlot
+
+QWEN_DESIGN_ID = "qwen3-tts-design"
 from tts_common.paths import models_dir
 from tts_common.refs import materialize_reference
 
@@ -81,8 +83,10 @@ class QwenEngine:
         self.attn = "sdpa"
         self.custom_source = ""
         self.clone_source = ""
+        self.design_source = ""
         self.custom_slot = WeightSlot(QWEN_CUSTOM_ID, "", self._lock, self._load_custom_weights)
         self.clone_slot = WeightSlot(QWEN_CLONE_ID, "", self._lock, self._load_clone_weights)
+        self.design_slot = WeightSlot(QWEN_DESIGN_ID, "", self._lock, self._load_design_weights)
 
     def prepare(self) -> None:
         self.device = resolve_device()
@@ -90,22 +94,23 @@ class QwenEngine:
         self.attn = os.getenv("QWEN_TTS_ATTN", "sdpa").strip() or "sdpa"
         self.custom_source = _local_or_repo("QWEN_TTS_MODEL", "custom", config.CUSTOM_REPO)
         self.clone_source = _local_or_repo("QWEN_TTS_CLONE_MODEL", "base", config.CLONE_REPO)
+        self.design_source = _local_or_repo("QWEN_TTS_DESIGN_MODEL", "voice-design", config.DESIGN_REPO)
         self.custom_slot.set_device(self.device)
         self.clone_slot.set_device(self.device)
+        self.design_slot.set_device(self.device)
 
     def preload(self) -> None:
-        """Startup only. Loads the default component (custom voice)."""
-        self.custom_slot.load_blocking(model_id=config.MODEL_ID)
+        """Startup only. Loads CustomVoice. Clone and Voice Design stay unloaded."""
+        self.custom_slot.load_blocking(model_id=QWEN_CUSTOM_ID)
 
     def _load_custom_weights(self) -> Any:
-        if not config.KEEP_BOTH and not self.clone_slot.idle_unloaded():
-            self.clone_slot.evict()
         return self._from_pretrained(self.custom_source)
 
     def _load_clone_weights(self) -> Any:
-        if not config.KEEP_BOTH and not self.custom_slot.idle_unloaded():
-            self.custom_slot.evict()
         return self._from_pretrained(self.clone_source)
+
+    def _load_design_weights(self) -> Any:
+        return self._from_pretrained(self.design_source)
 
     def _from_pretrained(self, source: str) -> Any:
         from qwen_tts import Qwen3TTSModel
@@ -125,9 +130,11 @@ class QwenEngine:
         self,
         text: str,
         *,
+        model_id: str,
         voice: str | None,
         language: str | None,
         instructions: str | None,
+        instruct: str | None,
         speed: float | None,
         response_format: str,
         references: list[dict] | None,
@@ -141,16 +148,36 @@ class QwenEngine:
         if references is not None and not isinstance(references, list):
             raise ValueError("input_references must be an array")
         refs = references or []
-        if refs:
-            if voice:
-                raise ValueError("voice cannot be combined with input_references")
-            self.clone_slot.raise_if_not_loaded()
-            wav, sample_rate = self._clone(text, lang, refs[0])
-        else:
+        if model_id == QWEN_CUSTOM_ID:
+            if refs:
+                raise ValueError("qwen3-tts-custom does not accept input_references")
             if not voice:
-                raise ValueError("voice is required when input_references is omitted")
+                raise ValueError("voice is required")
             self.custom_slot.raise_if_not_loaded()
             wav, sample_rate = self._custom_voice(text, voice, lang, instructions or "")
+        elif model_id == QWEN_CLONE_ID:
+            if voice:
+                raise ValueError("qwen3-tts-clone does not accept voice")
+            if instructions:
+                raise ValueError("qwen3-tts-clone does not accept instructions")
+            if not refs:
+                raise ValueError("input_references is required")
+            self.clone_slot.raise_if_not_loaded()
+            wav, sample_rate = self._clone(text, lang, refs[0])
+        elif model_id == QWEN_DESIGN_ID:
+            if voice:
+                raise ValueError("qwen3-tts-design does not accept voice")
+            if instructions:
+                raise ValueError("qwen3-tts-design does not accept instructions")
+            if refs:
+                raise ValueError("qwen3-tts-design does not accept input_references")
+            design = (instruct or "").strip()
+            if not design:
+                raise ValueError("instruct is required")
+            self.design_slot.raise_if_not_loaded()
+            wav, sample_rate = self._design(text, lang, design)
+        else:
+            raise ValueError(f"Model not found: {model_id}")
         payload, media, duration = encode_speech(wav, sample_rate, response_format or "wav", rate)
         return payload, media, sample_rate, duration
 
@@ -185,6 +212,18 @@ class QwenEngine:
             return wavs[0], int(sample_rate)
         finally:
             path.unlink(missing_ok=True)
+
+    def _design(self, text: str, language: str, instruct: str):
+        with self._lock:
+            model = self.design_slot.require()
+            wavs, sample_rate = model.generate_voice_design(
+                text=text.strip(),
+                instruct=instruct,
+                language=language,
+                non_streaming_mode=True,
+                do_sample=True,
+            )
+        return wavs[0], int(sample_rate)
 
 
 engine = QwenEngine()
